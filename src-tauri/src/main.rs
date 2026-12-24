@@ -190,8 +190,12 @@ mod native {
     #[link(name = "gdi32")]
     extern "system" {
         fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> isize;
+        fn CombineRgn(hrgn_dst: isize, hrgn_src1: isize, hrgn_src2: isize, i_mode: i32) -> i32;
         fn DeleteObject(ho: isize) -> i32;
     }
+
+    const RGN_OR: i32 = 2;
 
     const RDW_INVALIDATE: u32 = 0x0001;
     const RDW_ERASE: u32 = 0x0004;
@@ -662,7 +666,8 @@ mod native {
         dock_visible: bool,
         rect: (i32, i32, i32, i32),
         clip_rect: Option<(i32, i32, i32, i32)>,
-        last_applied_clip: Option<(i32, i32, i32, i32)>,
+        corner_radius: i32,
+        last_applied_region: Option<(Option<(i32, i32, i32, i32)>, i32, i32, i32)>,
         pre_existing_guis: HashSet<isize>,
         script_name: String,
         message: String,
@@ -684,7 +689,8 @@ mod native {
                 dock_visible: true,
                 rect: (24, 100, 640, 320),
                 clip_rect: None,
-                last_applied_clip: None,
+                corner_radius: 9,
+                last_applied_region: None,
                 pre_existing_guis: HashSet::new(),
                 script_name: String::new(),
                 message: String::new(),
@@ -946,7 +952,12 @@ mod native {
         (0, 0)
     }
 
-    fn apply_clip_region(hwnd: isize, clip: Option<(i32, i32, i32, i32)>) {
+    fn apply_clip_region(
+        hwnd: isize,
+        rect: (i32, i32, i32, i32),
+        clip: Option<(i32, i32, i32, i32)>,
+        bottom_radius: i32,
+    ) {
         if hwnd == 0 {
             return;
         }
@@ -954,22 +965,70 @@ mod native {
             if IsWindow(hwnd) == 0 {
                 return;
             }
-            match clip {
-                Some((l, t, r, b)) if r > l && b > t => {
-                    let hrgn = CreateRectRgn(l, t, r, b);
-                    if hrgn != 0 {
-                        // SetWindowRgn takes ownership of hrgn on success
-                        if SetWindowRgn(hwnd, hrgn, 1) == 0 {
-                            DeleteObject(hrgn);
-                        }
-                    }
-                }
+            let (win_w, win_h) = (rect.2.max(1), rect.3.max(1));
+            let (l, t, r, b) = match clip {
+                Some((cl, ct, cr, cb)) if cr > cl && cb > ct => (
+                    cl.max(0),
+                    ct.max(0),
+                    cr.min(win_w),
+                    cb.min(win_h),
+                ),
                 Some(_) => {
                     // Completely clipped out of view — hide overlay cleanly without resetting style
                     ShowWindow(hwnd, SW_HIDE);
+                    return;
                 }
-                None => {
-                    SetWindowRgn(hwnd, 0, 1);
+                None => (0, 0, win_w, win_h),
+            };
+            if r <= l || b <= t {
+                ShowWindow(hwnd, SW_HIDE);
+                return;
+            }
+
+            let rad = bottom_radius
+                .max(0)
+                .min((r - l) / 2)
+                .min((b - t) / 2);
+            let touches_bottom = b >= win_h - 1;
+
+            if touches_bottom && rad >= 2 {
+                // Round bottom corners to match the curved UI bezel while keeping the top edge square
+                let hrgn = CreateRoundRectRgn(l, t, r + 1, b + 1, rad * 2, rad * 2);
+                if hrgn != 0 {
+                    let top_cut = (t + rad).min(b + 1);
+                    let top_rgn = CreateRectRgn(l, t, r + 1, top_cut);
+                    if top_rgn != 0 {
+                        CombineRgn(hrgn, hrgn, top_rgn, RGN_OR);
+                        DeleteObject(top_rgn);
+                    }
+                    // Keep horizontally clipped edges square so only actual bezel corners curve
+                    if l > 1 {
+                        let left_rgn =
+                            CreateRectRgn(l, (b - rad).max(t), (l + rad).min(r + 1), b + 1);
+                        if left_rgn != 0 {
+                            CombineRgn(hrgn, hrgn, left_rgn, RGN_OR);
+                            DeleteObject(left_rgn);
+                        }
+                    }
+                    if r < win_w - 1 {
+                        let right_rgn =
+                            CreateRectRgn((r - rad).max(l), (b - rad).max(t), r + 1, b + 1);
+                        if right_rgn != 0 {
+                            CombineRgn(hrgn, hrgn, right_rgn, RGN_OR);
+                            DeleteObject(right_rgn);
+                        }
+                    }
+                    // SetWindowRgn takes ownership of hrgn on success
+                    if SetWindowRgn(hwnd, hrgn, 1) == 0 {
+                        DeleteObject(hrgn);
+                    }
+                }
+            } else {
+                let hrgn = CreateRectRgn(l, t, r + 1, b + 1);
+                if hrgn != 0 {
+                    if SetWindowRgn(hwnd, hrgn, 1) == 0 {
+                        DeleteObject(hrgn);
+                    }
                 }
             }
         }
@@ -1202,7 +1261,8 @@ mod native {
             }
             SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, swp_flags);
             sync_dock_atomics(hwnd, parent_hwnd, true, dock_visible, rect);
-            apply_clip_region(hwnd, clip_rect);
+            let corner_rad = ahk_state().lock().unwrap().corner_radius;
+            apply_clip_region(hwnd, rect, clip_rect, corner_rad);
             if show_now {
                 position_owned_overlay(hwnd, parent_hwnd, rect, clip_rect, true, true, true);
             } else {
@@ -1502,7 +1562,7 @@ mod native {
         st.orig_client_w = 0;
         st.orig_client_h = 0;
         st.clip_rect = None;
-        st.last_applied_clip = None;
+        st.last_applied_region = None;
         st.pre_existing_guis.clear();
         st.script_name.clear();
         st.message.clear();
@@ -1622,7 +1682,7 @@ mod native {
         st.dock_visible = true;
         st.rect = (x, y, width.max(120), height.max(90));
         st.clip_rect = None;
-        st.last_applied_clip = None;
+        st.last_applied_region = None;
         st.pre_existing_guis = pre_guis;
         st.script_name = target_script
             .file_name()
@@ -1677,17 +1737,22 @@ mod native {
         height: i32,
         clip_rect: Option<(i32, i32, i32, i32)>,
         visible: Option<bool>,
+        corner_radius: Option<i32>,
     ) {
-        let (hwnd, parent_hwnd, docked, dock_visible, rect, next_clip, clip_changed) = {
+        let (hwnd, parent_hwnd, docked, dock_visible, rect, next_clip, eff_radius, region_changed) = {
             let mut st = ahk_state().lock().unwrap();
             st.rect = (x, y, width.max(120), height.max(90));
             if let Some(vis) = visible {
                 st.dock_visible = vis;
             }
+            if let Some(rad) = corner_radius {
+                st.corner_radius = rad.max(0).min(48);
+            }
             st.clip_rect = clip_rect;
-            let changed = st.last_applied_clip != clip_rect;
+            let region_key = (clip_rect, st.rect.2, st.rect.3, st.corner_radius);
+            let changed = st.last_applied_region != Some(region_key);
             if changed {
-                st.last_applied_clip = clip_rect;
+                st.last_applied_region = Some(region_key);
             }
             (
                 st.hwnd,
@@ -1696,6 +1761,7 @@ mod native {
                 st.dock_visible,
                 st.rect,
                 st.clip_rect,
+                st.corner_radius,
                 changed,
             )
         };
@@ -1703,18 +1769,18 @@ mod native {
         let eff_visible = dock_visible && !clipped_empty;
         sync_dock_atomics(hwnd, parent_hwnd, docked, eff_visible, rect);
         if docked && hwnd != 0 && parent_hwnd != 0 {
-            if clip_changed && !clipped_empty {
-                apply_clip_region(hwnd, next_clip);
+            if region_changed && !clipped_empty {
+                apply_clip_region(hwnd, rect, next_clip, eff_radius);
             }
             position_owned_overlay(hwnd, parent_hwnd, rect, next_clip, dock_visible, false, false);
         }
     }
 
     pub fn set_ahk_dock_visible(visible: bool) {
-        let (hwnd, parent_hwnd, docked, rect, clip_rect) = {
+        let (hwnd, parent_hwnd, docked, rect, clip_rect, eff_radius) = {
             let mut st = ahk_state().lock().unwrap();
             st.dock_visible = visible;
-            (st.hwnd, st.parent_hwnd, st.docked, st.rect, st.clip_rect)
+            (st.hwnd, st.parent_hwnd, st.docked, st.rect, st.clip_rect, st.corner_radius)
         };
         let clipped_empty = matches!(clip_rect, Some((l, t, r, b)) if r <= l || b <= t);
         let eff_visible = visible && !clipped_empty;
@@ -1723,7 +1789,7 @@ mod native {
             if !eff_visible {
                 unsafe { ShowWindow(hwnd, SW_HIDE) };
             } else if parent_hwnd != 0 {
-                apply_clip_region(hwnd, clip_rect);
+                apply_clip_region(hwnd, rect, clip_rect, eff_radius);
                 position_owned_overlay(hwnd, parent_hwnd, rect, clip_rect, true, false, true);
             }
         }
@@ -1758,7 +1824,7 @@ mod native {
             st.message = "Docked live inside monitor".into();
         } else {
             st.clip_rect = None;
-            st.last_applied_clip = None;
+            st.last_applied_region = None;
             undock_hwnd(st.hwnd, st.orig_style, st.orig_exstyle);
             st.message = "Popped out".into();
         }
@@ -2095,12 +2161,13 @@ fn move_ahk_dock(
     clip_right: Option<i32>,
     clip_bottom: Option<i32>,
     visible: Option<bool>,
+    corner_radius: Option<i32>,
 ) {
     let clip_rect = match (clip_left, clip_top, clip_right, clip_bottom) {
         (Some(l), Some(t), Some(r), Some(b)) => Some((l, t, r, b)),
         _ => None,
     };
-    native::move_ahk_dock(x, y, width, height, clip_rect, visible);
+    native::move_ahk_dock(x, y, width, height, clip_rect, visible, corner_radius);
 }
 
 #[tauri::command]

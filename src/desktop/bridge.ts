@@ -200,7 +200,8 @@ export async function updateNativeAhkDockRect(
     height: number;
   },
   clipRect?: AhkClipRect | null,
-  visible?: boolean
+  visible?: boolean,
+  cornerRadius?: number
 ): Promise<void> {
   if (!isDesktopApp()) return;
   try {
@@ -214,6 +215,7 @@ export async function updateNativeAhkDockRect(
       clipRight: clipRect ? Math.round(clipRect.right) : null,
       clipBottom: clipRect ? Math.round(clipRect.bottom) : null,
       visible: typeof visible === 'boolean' ? visible : null,
+      cornerRadius: typeof cornerRadius === 'number' ? Math.max(0, Math.round(cornerRadius)) : null,
     });
   } catch {
     // Ignore

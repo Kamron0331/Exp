@@ -755,10 +755,11 @@ export function AhkPanel({
       const clipKey = clipRect
         ? `${clipRect.left},${clipRect.top},${clipRect.right},${clipRect.bottom}`
         : 'none';
-      const key = `${rect.x},${rect.y},${rect.width},${rect.height}|${clipKey}|${visible ? 1 : 0}`;
+      const cornerRadius = Math.max(0, Math.round(9 * dpr));
+      const key = `${rect.x},${rect.y},${rect.width},${rect.height}|${clipKey}|${visible ? 1 : 0}|r${cornerRadius}`;
       if (key === lastKey) return;
       lastKey = key;
-      void updateNativeAhkDockRect(rect, clipRect, visible);
+      void updateNativeAhkDockRect(rect, clipRect, visible, cornerRadius);
     };
 
     const scheduleSync = () => {
@@ -1221,7 +1222,7 @@ export function AhkPanel({
 
           <div
             ref={monitorGlassRef}
-            className={`ex-monitor-screen relative mx-auto flex shrink-0 items-center justify-center overflow-hidden ${
+            className={`ex-monitor-screen relative mx-auto flex shrink-0 items-center justify-center overflow-hidden rounded-b-[9px] ${
               isNativeFitted ? '' : 'h-[300px] w-full'
             }`}
             style={
