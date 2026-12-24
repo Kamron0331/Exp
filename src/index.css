@@ -951,6 +951,19 @@ input[type='checkbox'].ex-check:checked::after {
   contain-intrinsic-size: 96px;
 }
 
+/* Keep js-dos canvas filling the 4:3 DOOM viewport cleanly */
+.ex-dos-mount,
+.ex-dos-mount .jsdos-rso,
+.ex-dos-mount .emulator-root {
+  width: 100% !important;
+  height: 100% !important;
+  background: #000 !important;
+}
+.ex-dos-mount canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ex-anim-aurora,
   .ex-anim-gradient-shift,

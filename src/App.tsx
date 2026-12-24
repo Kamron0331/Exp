@@ -40,6 +40,12 @@ const CustomizeStudio = lazy(() =>
 const WatchdogTab = lazy(() =>
   import('./components/WatchdogTab').then((m) => ({default: m.WatchdogTab}))
 );
+const DoomMonitorOverlay = lazy(() =>
+  import('./components/DoomMonitorOverlay').then((m) => ({default: m.DoomMonitorOverlay}))
+);
+const HftfOverlay = lazy(() =>
+  import('./components/HftfOverlay').then((m) => ({default: m.HftfOverlay}))
+);
 import {
   addProfile,
   deleteProfile,
@@ -112,6 +118,9 @@ export default function App() {
   const [watchdogRuntime, setWatchdogRuntime] = useState<WatchdogRuntimeSnapshot>(DEFAULT_WATCHDOG_RUNTIME);
   const [watchdogLogs, setWatchdogLogs] = useState<WatchdogLogEntry[]>([]);
   const [ahkVisited, setAhkVisited] = useState(false);
+  const [doomOpen, setDoomOpen] = useState(false);
+  const [hftfOpen, setHftfOpen] = useState(false);
+  const hftfBufferRef = useRef('');
   const watchdogActionsRef = useRef<AhkWatchdogActions | null>(null);
   const scrollViewportRef = useRef<HTMLDivElement>(null);
   const inDesktop = isDesktopApp();
@@ -425,20 +434,42 @@ export default function App() {
     if (next === 'keys') patch({engineMode: 'key'});
   };
 
-  // Quick keyboard toggle for Customize Studio
+  // Quick keyboard toggle for Customize Studio & HFTF typed trigger
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (ahkOpen || e.repeat) return;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (ahkOpen || doomOpen || hftfOpen || e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
       if (mapKeyboardEventToVk(e).vk === layout.editHotkeyVk) {
         e.preventDefault();
         setStudioOpen((m) => !m);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && /[a-z]/i.test(e.key)) {
+        const next = (hftfBufferRef.current + e.key.toUpperCase()).slice(-4);
+        hftfBufferRef.current = next;
+        if (next === 'HFTF') {
+          hftfBufferRef.current = '';
+          if (runner.getSnapshot().active) {
+            runner.stop(false);
+          }
+          setHftfOpen(true);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ahkOpen, layout.editHotkeyVk]);
+  }, [ahkOpen, doomOpen, hftfOpen, layout.editHotkeyVk, runner]);
+
+  const openDoom = useCallback(() => {
+    if (runner.getSnapshot().active) {
+      runner.stop(false);
+    }
+    setDoomOpen(true);
+  }, [runner]);
 
   useEffect(() => {
     const id = window.setTimeout(() => {
@@ -495,8 +526,21 @@ export default function App() {
 
   useEffect(() => {
     if (!inDesktop) return;
-    void syncNativeHotkeys(config, ahkOpen || activeView === 'watchdog' || studioOpen);
-  }, [inDesktop, config.hotkeyVk, config.killVk, config.triggerMode, ahkOpen, activeView, studioOpen]);
+    void syncNativeHotkeys(
+      config,
+      ahkOpen || activeView === 'watchdog' || studioOpen || doomOpen || hftfOpen
+    );
+  }, [
+    inDesktop,
+    config.hotkeyVk,
+    config.killVk,
+    config.triggerMode,
+    ahkOpen,
+    activeView,
+    studioOpen,
+    doomOpen,
+    hftfOpen,
+  ]);
 
   useEffect(() => {
     if (!inDesktop) return;
@@ -1186,19 +1230,35 @@ export default function App() {
 
   const renderBrandWordmark = (title: string) => {
     const clean = title || 'ExpieTask';
-    if (brandStyle === 'upper') return clean.toUpperCase();
-    if (brandStyle === 'bracket') return `[${clean}]`;
+    const displayText = brandStyle === 'upper' ? clean.toUpperCase() : clean;
+    if (brandStyle === 'bracket') return `[${displayText}]`;
     if (brandStyle === 'accent') {
-      const split = Math.max(1, Math.ceil(clean.length / 2));
+      const split = Math.max(1, Math.ceil(displayText.length / 2));
       return (
         <>
-          <span style={{color: 'var(--ex-accent)'}}>{clean.slice(0, split)}</span>
-          {clean.slice(split)}
+          <span style={{color: 'var(--ex-accent)'}}>{displayText.slice(0, split)}</span>
+          {displayText.slice(split)}
         </>
       );
     }
-    return clean;
+    return displayText;
   };
+
+  const renderDoomTextTrigger = () => (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        openDoom();
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+      title="Open DOOM"
+      aria-label="Open DOOM 1993"
+      className="cursor-pointer font-mono text-[10.5px] font-semibold tracking-[0.22em] text-zinc-500 transition-colors hover:text-[#f97316] focus:outline-none"
+    >
+      DOOM
+    </button>
+  );
 
   return (
     <div
@@ -1298,9 +1358,12 @@ export default function App() {
                   }
                   className={`px-2 pt-1 ${inDesktop ? 'cursor-grab active:cursor-grabbing select-none' : ''}`}
                 >
-                  <h1 className="ex-title ex-text-fx truncate font-semibold tracking-tight select-none">
-                    {renderBrandWordmark(layout.appTitle)}
-                  </h1>
+                  <div className="flex flex-col items-start gap-0.5">
+                    <h1 className="ex-title ex-text-fx truncate font-semibold tracking-tight select-none">
+                      {renderBrandWordmark(layout.appTitle)}
+                    </h1>
+                    {renderDoomTextTrigger()}
+                  </div>
                 </div>
 
                 {/* Primary Tool Navigation */}
@@ -1406,6 +1469,9 @@ export default function App() {
                     }`}
                   >
                     {renderBrandWordmark(layout.appTitle)}
+                  </span>
+                  <span className={isTopBar ? '' : 'md:hidden'}>
+                    {renderDoomTextTrigger()}
                   </span>
                   <h2
                     className={`ex-display truncate text-[15px] font-semibold tracking-tight ${
@@ -1614,6 +1680,17 @@ export default function App() {
           </div>
         </div>
       </main>
+
+      {doomOpen && (
+        <Suspense fallback={null}>
+          <DoomMonitorOverlay onClose={() => setDoomOpen(false)} />
+        </Suspense>
+      )}
+      {hftfOpen && (
+        <Suspense fallback={null}>
+          <HftfOverlay onClose={() => setHftfOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

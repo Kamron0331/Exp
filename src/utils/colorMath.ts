@@ -20,7 +20,7 @@ export interface HsvColor {
   v: number; // 0..1
 }
 
-export function normalizeHex(raw: string, fallback = '#f29bb2'): string {
+export function normalizeHex(raw: string, fallback = '#5ea8ff'): string {
   const clean = raw.trim().replace(/^#/, '');
   if (/^[0-9a-fA-F]{3}$/.test(clean)) {
     return (
@@ -192,12 +192,12 @@ export function resolveThemeTokens(config: SpammerConfig): ResolvedThemeTokens {
   const ov = cs.colors || {};
   const oa = cs.colorAlpha || {};
 
-  const shellBg = normalizeHex(ov.shellBg || config.bgColor, '#161213');
-  const surfaceBase = normalizeHex(layout.surfaceColor, '#1e191b');
+  const shellBg = normalizeHex(ov.shellBg || config.bgColor, '#11141a');
+  const surfaceBase = normalizeHex(layout.surfaceColor, '#161a22');
   const isLight = isLightColor(ov.shellBg ? shellBg : surfaceBase);
-  const accentBase = normalizeHex(ov.accentBtnBg || layout.accentColor, '#f29bb2');
-  const borderBase = normalizeHex(layout.borderColor, isLight ? '#d7d1c7' : '#3a3134');
-  const textBase = normalizeHex(layout.textColor, isLight ? '#1a1816' : '#f7f4f2');
+  const accentBase = normalizeHex(ov.accentBtnBg || layout.accentColor, '#5ea8ff');
+  const borderBase = normalizeHex(layout.borderColor, isLight ? '#d7d1c7' : '#272c36');
+  const textBase = normalizeHex(layout.textColor, isLight ? '#1a1816' : '#f2f4f8');
 
   const inkNeutral = isLight ? '#181614' : '#ffffff';
   const mutedAuto = isLight ? mixHex(textBase, '#646b75', 0.55) : mixHex(textBase, '#8d96a6', 0.58);
