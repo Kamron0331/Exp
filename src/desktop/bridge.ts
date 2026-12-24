@@ -81,6 +81,29 @@ export interface NativeEngineStatus {
   running: boolean;
   count: number;
   actionReq: number; // 0 = none, 1 = hotkey start requested, 2 = hotkey stop requested
+  waitingForWindow?: boolean;
+  targetClosed?: boolean;
+  activePointIdx?: number;
+}
+
+export interface NativeWindowInfo {
+  hwnd: number;
+  title: string;
+  exe: string;
+}
+
+export interface NativeRecordedEvent {
+  kind: 'click' | 'key';
+  value: string;
+  x?: number;
+  y?: number;
+  delayMs: number;
+}
+
+export interface NativeRecorderStatus {
+  recording: boolean;
+  elapsedMs: number;
+  events: NativeRecordedEvent[];
 }
 
 function mouseBtnToIndex(btn: SpammerConfig['mouseButton']): number {
@@ -116,6 +139,19 @@ export async function startNativeEngine(config: SpammerConfig): Promise<boolean>
   if (config.modifiers.shift) flags |= 1 << 5;
   if (config.modifiers.alt) flags |= 1 << 6;
   if (config.modifiers.win) flags |= 1 << 7;
+  if (config.cursorMode === 'sequence') flags |= 1 << 8;
+
+  const wr = config.windowRule;
+  const hasLockTarget = Boolean(wr?.enabled && wr.matchText.trim());
+  const lockEnabled = Boolean(hasLockTarget && wr?.lockWhileRunning);
+  const stopIfClosed = Boolean(hasLockTarget && (wr?.stopIfClosed ?? true));
+  const clickPoints = (config.clickPoints || []).map((pt) => ({
+    x: Math.round(pt.x),
+    y: Math.round(pt.y),
+    mouseBtn: mouseBtnToIndex(pt.button),
+    clickCount: pt.clickCount,
+    delayMs: typeof pt.delayMs === 'number' && pt.delayMs > 0 ? Math.round(pt.delayMs) : -1,
+  }));
 
   const res = await tauriInvoke<boolean>('start_engine', {
     payload: {
@@ -131,9 +167,165 @@ export async function startNativeEngine(config: SpammerConfig): Promise<boolean>
       targetVk: config.vkCode,
       textPayload: config.textPayload,
       legacyApi: config.inputMethod === 'legacy',
+      cursorDriftPx: Math.max(0, Math.min(50, Math.round(config.cursorDriftPx ?? 0))),
+      clickPoints,
+      lockEnabled,
+      stopIfClosed,
+      lockKind: wr?.matchKind === 'exe' ? 'exe' : 'title',
+      lockText: hasLockTarget ? wr!.matchText.trim() : '',
     },
   });
   return Boolean(res);
+}
+
+export interface NativeCapturedSpot {
+  x: number;
+  y: number;
+}
+
+export type SequenceCaptureStatus =
+  | 'picked'
+  | 'cancelled'
+  | 'not_found'
+  | 'minimized'
+  | 'target_closed'
+  | 'error';
+
+export interface NativeSequenceCaptureResult {
+  status: SequenceCaptureStatus;
+  points: NativeCapturedSpot[];
+  targetLabel?: string;
+}
+
+export interface CaptureRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface NativeWindowShareItem {
+  hwnd: number;
+  title: string;
+  exe: string;
+  minimized: boolean;
+  width: number;
+  height: number;
+  thumbDataUrl: string;
+}
+
+export interface NativeScreenShareItem {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+  thumbDataUrl: string;
+}
+
+export interface NativeShareSourcesResult {
+  windows: NativeWindowShareItem[];
+  screens: NativeScreenShareItem[];
+}
+
+export async function captureNativeSequenceSpots(options: {
+  count: number;
+  driftPx: number;
+  lockEnabled: boolean;
+  lockKind: 'title' | 'exe';
+  lockText: string;
+  targetHwnd?: number;
+  monitorRect?: CaptureRect;
+}): Promise<NativeSequenceCaptureResult | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await tauriInvoke<NativeSequenceCaptureResult>('capture_sequence_spots', {
+      payload: {
+        count: Math.max(1, Math.min(12, Math.round(options.count))),
+        driftPx: Math.max(0, Math.min(50, Math.round(options.driftPx))),
+        lockEnabled: options.lockEnabled,
+        lockKind: options.lockKind,
+        lockText: options.lockText.trim(),
+        targetHwnd: options.targetHwnd ?? null,
+        monitorRect: options.monitorRect ?? null,
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function getNativeCursorPos(): Promise<{x: number; y: number} | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await tauriInvoke<{x: number; y: number}>('get_cursor_pos');
+  } catch {
+    return null;
+  }
+}
+
+export async function getNativeForegroundWindow(): Promise<NativeWindowInfo | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await tauriInvoke<NativeWindowInfo>('get_foreground_window');
+  } catch {
+    return null;
+  }
+}
+
+export async function listNativeOpenWindows(): Promise<NativeWindowInfo[]> {
+  if (!isDesktopApp()) return [];
+  try {
+    return (await tauriInvoke<NativeWindowInfo[]>('list_open_windows')) || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function listNativeShareSources(): Promise<NativeShareSourcesResult> {
+  if (!isDesktopApp()) return {windows: [], screens: []};
+  try {
+    const res = await tauriInvoke<NativeShareSourcesResult>('list_share_sources');
+    return {
+      windows: res?.windows || [],
+      screens: res?.screens || [],
+    };
+  } catch {
+    return {windows: [], screens: []};
+  }
+}
+
+export async function startNativeRecorder(options: {
+  captureClicks: boolean;
+  captureKeys: boolean;
+  stopVk: number;
+}): Promise<boolean> {
+  if (!isDesktopApp()) return false;
+  try {
+    return Boolean(await tauriInvoke<boolean>('start_recorder', options));
+  } catch {
+    return false;
+  }
+}
+
+export async function stopNativeRecorder(): Promise<NativeRecorderStatus | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await tauriInvoke<NativeRecorderStatus>('stop_recorder');
+  } catch {
+    return null;
+  }
+}
+
+export async function pollNativeRecorder(): Promise<NativeRecorderStatus | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await tauriInvoke<NativeRecorderStatus>('poll_recorder');
+  } catch {
+    return null;
+  }
 }
 
 export async function stopNativeEngine(): Promise<void> {

@@ -1,5 +1,6 @@
 import {CSSProperties, memo, useEffect, useRef, useState} from 'react';
 import {AnimatedEffectMode, BgFit, BgPosition, CustomStyleConfig, StickerPosition} from '../types/spammer';
+import {buildHardStripeGradient} from '../utils/colorMath';
 import {useMediaAssetUrl} from '../utils/mediaStore';
 import {PerfBudget} from '../utils/usePerfBudget';
 
@@ -469,6 +470,17 @@ export const AtmosphereLayer = memo(function AtmosphereLayer({
                 ? 'translate(-50%, -50%) scaleX(-1)'
                 : 'scaleX(-1)'
               : undefined,
+          }}
+        />
+      )}
+
+      {/* 11. Optional multi-stripe accent ribbon (e.g. Pride Flag dark themes) */}
+      {cs.accentStripeColors && cs.accentStripeColors.length >= 2 && (
+        <div
+          className={`absolute inset-x-0 top-0 ${mini ? 'h-[2px]' : 'h-[3px]'}`}
+          style={{
+            backgroundImage: buildHardStripeGradient(cs.accentStripeColors, 90),
+            opacity: 0.95,
           }}
         />
       )}

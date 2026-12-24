@@ -2886,31 +2886,70 @@ export function generateAhkScript(c: SpammerConfig): string {
         ? `    Send("{Space down}")\n    Sleep(75)\n    Send("{Space up}")\n    Sleep(60)\n    Send("{Right down}")\n    Sleep(110)\n    Send("{Right up}")`
         : `    Send("{Space down}")\n    Sleep(80)\n    Send("{Space up}")`;
   const btnAhk = c.mouseButton === 'right' ? 'Right' : c.mouseButton === 'middle' ? 'Middle' : c.mouseButton === 'x1' ? 'X1' : c.mouseButton === 'x2' ? 'X2' : 'Left';
-  const coords = c.cursorMode === 'fixed' ? `, ${c.fixedX}, ${c.fixedY}` : '';
+  const drift = Math.max(0, Math.min(50, Math.round(c.cursorDriftPx ?? 0)));
+  const seqPts = c.cursorMode === 'sequence' ? (c.clickPoints || []) : [];
+  const wr = c.windowRule;
+  const hasTarget = Boolean(wr?.enabled && wr.matchText.trim());
+  const winCriteria = hasTarget
+    ? `"${escAhk(wr!.matchKind === 'exe' ? `ahk_exe ${wr!.matchText.trim()}` : wr!.matchText.trim())}"`
+    : '';
+  const winLockOn = Boolean(hasTarget && wr?.lockWhileRunning);
+  const stopIfClosedOn = Boolean(hasTarget && (wr?.stopIfClosed ?? true));
+  const winCond = winLockOn ? `WinActive(${winCriteria})` : '';
+  const winExistCond = stopIfClosedOn ? `WinExist(${winCriteria})` : '';
   const mods = (c.modifiers.ctrl ? '^' : '') + (c.modifiers.shift ? '+' : '') + (c.modifiers.alt ? '!' : '') + (c.modifiers.win ? '#' : '');
   const tgt = vkToAhkKey(c.vkCode, c.keyLabel);
-  const action =
-    c.engineMode === 'clicker'
-      ? `Click("${btnAhk}${coords}", ${c.clickType})`
-      : c.keyMode === 'text'
-        ? `SendText("${escAhk(c.textPayload)}")${c.pressEnterAfterText ? '\n    Send("{Enter}")' : ''}`
-        : `Send("${mods}{${tgt}}")`;
+
+  let action: string;
+  if (c.engineMode === 'clicker' && seqPts.length > 0) {
+    action = `pt := seqPts[seqIdx]\n    seqIdx := Mod(seqIdx, seqPts.Length) + 1\n    ${
+      drift > 0
+        ? `Click(pt.x + Random(-${drift}, ${drift}), pt.y + Random(-${drift}, ${drift}), pt.btn, pt.cnt)`
+        : `Click(pt.x, pt.y, pt.btn, pt.cnt)`
+    }`;
+  } else if (c.engineMode === 'clicker') {
+    if (c.cursorMode === 'fixed') {
+      action =
+        drift > 0
+          ? `Click(${c.fixedX} + Random(-${drift}, ${drift}), ${c.fixedY} + Random(-${drift}, ${drift}), "${btnAhk}", ${c.clickType})`
+          : `Click(${c.fixedX}, ${c.fixedY}, "${btnAhk}", ${c.clickType})`;
+    } else {
+      action = `Click("${btnAhk}", ${c.clickType})`;
+    }
+  } else if (c.keyMode === 'text') {
+    action = `SendText("${escAhk(c.textPayload)}")${c.pressEnterAfterText ? '\n    Send("{Enter}")' : ''}`;
+  } else {
+    action = `Send("${mods}{${tgt}}")`;
+  }
+
+  const seqInit =
+    seqPts.length > 0
+      ? `seqIdx := 1\nseqPts := [${seqPts
+          .map((pt) => {
+            const b = pt.button === 'right' ? 'Right' : pt.button === 'middle' ? 'Middle' : pt.button === 'x1' ? 'X1' : pt.button === 'x2' ? 'X2' : 'Left';
+            const d = typeof pt.delayMs === 'number' && pt.delayMs > 0 ? pt.delayMs : iv;
+            return `{x: ${pt.x}, y: ${pt.y}, btn: "${b}", cnt: ${pt.clickCount}, delay: ${d}}`;
+          })
+          .join(', ')}]\n`
+      : '';
+
+  const baseDelayExpr = seqPts.length > 0 ? 'pt.delay' : 'iv';
   const nextDelay =
     jitter > 0
-      ? `Max(1, Round(iv * (1 + (Random(-${jitter}, ${jitter}) / 100))))`
-      : `iv > 0 ? iv : 1`;
+      ? `Max(1, Round(${baseDelayExpr} * (1 + (Random(-${jitter}, ${jitter}) / 100))))`
+      : `${baseDelayExpr} > 0 ? ${baseDelayExpr} : 1`;
 
   return `#Requires AutoHotkey v2.0
 #SingleInstance Force
 CoordMode "Mouse", "Screen"
 
 active := false, cnt := 0, iv := ${iv}, maxR := ${c.repeatMode === 'count' ? c.repeatCount : 0}, deadlineMs := 0
-${hot}:: {
-    global active, cnt, iv, deadlineMs
+${seqInit}${winCond ? `\n#HotIf ${winCond}\n` : ''}${hot}:: {
+    global active, cnt, iv, deadlineMs${seqPts.length > 0 ? ', seqIdx' : ''}
     active := !active
     if active {
         cnt := 0
-        deadlineMs := ${stopMins > 0 ? `A_TickCount + ${stopMins * 60_000}` : '0'}
+        ${seqPts.length > 0 ? 'seqIdx := 1\n        ' : ''}deadlineMs := ${stopMins > 0 ? `A_TickCount + ${stopMins * 60_000}` : '0'}
         ${afkOn ? `SetTimer(AntiAfk, ${afkMs})` : '; Anti-AFK disabled'}
         SetTimer(Tick, -${iv > 0 ? iv : 1})
     } else {
@@ -2918,14 +2957,14 @@ ${hot}:: {
         ${afkOn ? 'SetTimer(AntiAfk, 0)' : ''}
     }
 }
-${kill}:: {
+${winCond ? '#HotIf\n' : ''}${kill}:: {
     global active
     active := false
     SetTimer(Tick, 0)
     ${afkOn ? 'SetTimer(AntiAfk, 0)' : ''}
 }
 Tick() {
-    global active, cnt, iv, maxR, deadlineMs
+    global active, cnt, iv, maxR, deadlineMs${seqPts.length > 0 ? ', seqIdx, seqPts' : ''}
     if !active {
         SetTimer(Tick, 0)
         return
@@ -2936,7 +2975,7 @@ Tick() {
         ${afkOn ? 'SetTimer(AntiAfk, 0)' : ''}
         return
     }
-    ${action}
+    ${winExistCond ? `if !${winExistCond} {\n        active := false\n        SetTimer(Tick, 0)\n        ${afkOn ? 'SetTimer(AntiAfk, 0)\n        ' : ''}return\n    }\n    ` : ''}${winCond ? `if !${winCond} {\n        SetTimer(Tick, -150)\n        return\n    }\n    ` : ''}${action}
     cnt += 1
     if (maxR > 0 && cnt >= maxR) {
         active := false

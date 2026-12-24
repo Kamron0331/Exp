@@ -488,3 +488,16 @@ export function resolveThemeTokens(config: SpammerConfig): ResolvedThemeTokens {
 
   return {cssVars, effectiveColors, effectiveAlpha, isLight};
 }
+
+/** Builds a crisp hard-edged linear gradient from ordered flag/ribbon stripe hex colors. */
+export function buildHardStripeGradient(colors: string[], deg = 90): string {
+  if (!colors || colors.length === 0) return 'none';
+  if (colors.length === 1) return colors[0];
+  const step = 100 / colors.length;
+  const stops = colors.map((c, i) => {
+    const start = (i * step).toFixed(2);
+    const end = ((i + 1) * step).toFixed(2);
+    return `${c} ${start}%, ${c} ${end}%`;
+  });
+  return `linear-gradient(${deg}deg, ${stops.join(', ')})`;
+}

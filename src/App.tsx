@@ -22,10 +22,12 @@ import {
 } from 'react';
 import type {AhkWatchdogActions, NativeMonitorFrame} from './components/AhkPanel';
 import {AtmosphereLayer} from './components/AtmosphereLayer';
+import {CursorDriftSlider, LiveClickSequencePanel} from './components/ClickSequencePanel';
 import {KeyCaptureControl} from './components/KeyCaptureControl';
 import {LiveTesterPanel} from './components/LiveTesterPanel';
 import {ProfileMenu} from './components/ProfileMenu';
 import {TimingSafetyPanel} from './components/TimingSafetyPanel';
+import {WindowLockPanel} from './components/WindowLockPanel';
 import type {WatchdogLogEntry, WatchdogRuntimeSnapshot} from './components/WatchdogTab';
 import {findPresetByVk, formatVkHex, mapKeyboardEventToVk, parseVkInput} from './data/keys';
 
@@ -49,6 +51,7 @@ import {
 } from './data/profiles';
 import {
   closeNativeWindow,
+  getNativeForegroundWindow,
   isDesktopApp,
   minimizeNativeWindow,
   resizeNativeWindow,
@@ -138,6 +141,52 @@ export default function App() {
     setHexDraft(formatVkHex(config.vkCode));
     setHexErr(false);
   }, [config.vkCode]);
+
+  // Desktop-only foreground window auto-profile switching
+  const hasAutoSwitchRule = useMemo(
+    () =>
+      store.profiles.some(
+        (p) => p.config.windowRule?.enabled && p.config.windowRule.autoSwitch && p.config.windowRule.matchText.trim()
+      ),
+    [store.profiles]
+  );
+
+  useEffect(() => {
+    if (!inDesktop || !hasAutoSwitchRule) return;
+    let cancelled = false;
+    let lastSwitchedTo = '';
+    const id = window.setInterval(async () => {
+      if (cancelled) return;
+      const fg = await getNativeForegroundWindow();
+      if (cancelled || !fg) return;
+      const titleLow = (fg.title || '').toLowerCase();
+      const exeLow = (fg.exe || '').toLowerCase();
+      setStore((prev) => {
+        const hit = prev.profiles.find((p) => {
+          const r = p.config.windowRule;
+          if (!r?.enabled || !r.autoSwitch) return false;
+          const needle = r.matchText.trim().toLowerCase();
+          if (!needle) return false;
+          return r.matchKind === 'exe' ? exeLow.includes(needle) : titleLow.includes(needle);
+        });
+        if (!hit) {
+          lastSwitchedTo = '';
+          return prev;
+        }
+        if (hit.id === prev.activeId || lastSwitchedTo === hit.id) return prev;
+        lastSwitchedTo = hit.id;
+        // Safety rule: stop active run before swapping profiles
+        if (runner.getSnapshot().active) {
+          runner.stop(false);
+        }
+        return {...prev, activeId: hit.id};
+      });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [inDesktop, hasAutoSwitchRule, runner]);
 
   const patch = useCallback(
     (p: Partial<SpammerConfig>) =>
@@ -618,53 +667,88 @@ export default function App() {
       </div>
     ),
     cursor: (
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         <span className="block text-[11.5px] font-medium" style={{color: 'var(--ex-muted)'}}>
           Cursor position
         </span>
-        <div className="ex-seg-track grid grid-cols-2 gap-0.5 rounded-lg p-0.5">
+        <div className="ex-seg-track grid grid-cols-3 gap-0.5 rounded-lg p-0.5">
           <button
             type="button"
             onClick={() => patch({cursorMode: 'current'})}
-            className={`h-8 rounded-md text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+            className={`h-8 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
               config.cursorMode === 'current' ? 'ex-seg-active' : 'ex-muted-btn'
             }`}
           >
-            Current cursor
+            Current
           </button>
           <button
             type="button"
             onClick={() => patch({cursorMode: 'fixed'})}
-            className={`h-8 rounded-md text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+            className={`h-8 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
               config.cursorMode === 'fixed' ? 'ex-seg-active' : 'ex-muted-btn'
             }`}
           >
             Fixed X / Y
           </button>
+          <button
+            type="button"
+            onClick={() => patch({cursorMode: 'sequence'})}
+            className={`h-8 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+              config.cursorMode === 'sequence' ? 'ex-seg-active' : 'ex-muted-btn'
+            }`}
+          >
+            Sequence
+          </button>
         </div>
 
         {config.cursorMode === 'fixed' && (
-          <div className="grid grid-cols-2 gap-2.5 pt-0.5">
-            <label className="ex-field flex h-9 items-center gap-2 rounded-lg px-3">
-              <span className="text-[11px] font-medium" style={{color: 'var(--ex-muted)'}}>X</span>
-              <input
-                type="number"
-                value={config.fixedX}
-                onChange={(e) => patch({fixedX: Math.round(Number(e.target.value) || 0)})}
-                className="no-spin w-full bg-transparent text-right font-mono text-xs outline-none tabular-nums"
-                style={{color: 'var(--ex-mono-text)'}}
-              />
-            </label>
-            <label className="ex-field flex h-9 items-center gap-2 rounded-lg px-3">
-              <span className="text-[11px] font-medium" style={{color: 'var(--ex-muted)'}}>Y</span>
-              <input
-                type="number"
-                value={config.fixedY}
-                onChange={(e) => patch({fixedY: Math.round(Number(e.target.value) || 0)})}
-                className="no-spin w-full bg-transparent text-right font-mono text-xs outline-none tabular-nums"
-                style={{color: 'var(--ex-mono-text)'}}
-              />
-            </label>
+          <div className="space-y-2 pt-0.5">
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="ex-field flex h-9 items-center gap-2 rounded-lg px-3">
+                <span className="text-[11px] font-medium" style={{color: 'var(--ex-muted)'}}>X</span>
+                <input
+                  type="number"
+                  value={config.fixedX}
+                  onChange={(e) => patch({fixedX: Math.round(Number(e.target.value) || 0)})}
+                  className="no-spin w-full bg-transparent text-right font-mono text-xs outline-none tabular-nums"
+                  style={{color: 'var(--ex-mono-text)'}}
+                />
+              </label>
+              <label className="ex-field flex h-9 items-center gap-2 rounded-lg px-3">
+                <span className="text-[11px] font-medium" style={{color: 'var(--ex-muted)'}}>Y</span>
+                <input
+                  type="number"
+                  value={config.fixedY}
+                  onChange={(e) => patch({fixedY: Math.round(Number(e.target.value) || 0)})}
+                  className="no-spin w-full bg-transparent text-right font-mono text-xs outline-none tabular-nums"
+                  style={{color: 'var(--ex-mono-text)'}}
+                />
+              </label>
+            </div>
+            <CursorDriftSlider
+              driftPx={config.cursorDriftPx ?? 0}
+              onChange={(px) => patch({cursorDriftPx: px})}
+            />
+          </div>
+        )}
+
+        {config.cursorMode === 'sequence' && (
+          <div className="space-y-2">
+            <LiveClickSequencePanel
+              runner={runner}
+              points={config.clickPoints || []}
+              driftPx={config.cursorDriftPx ?? 0}
+              defaultButton={config.mouseButton}
+              defaultClickType={config.clickType}
+              windowRule={config.windowRule}
+              onChangePoints={(clickPoints) => patch({clickPoints})}
+              onChangeDrift={(px) => patch({cursorDriftPx: px})}
+              onChangeWindowRule={(windowRule) => patch({windowRule})}
+            />
+            <CursorDriftSlider
+              driftPx={config.cursorDriftPx ?? 0}
+              onChange={(px) => patch({cursorDriftPx: px})}
+            />
           </div>
         )}
       </div>
@@ -916,8 +1000,9 @@ export default function App() {
           </section>
         </div>
 
-        <section className="ex-panel-surface p-5">
+        <section className="ex-panel-surface space-y-4 p-5">
           <TimingSafetyPanel config={config} onPatch={patch} />
+          <WindowLockPanel config={config} profileName={activeProfile.name} onPatch={patch} />
         </section>
 
         <LiveTesterPanel config={config} runner={runner} />
@@ -1030,8 +1115,9 @@ export default function App() {
           </section>
         </div>
 
-        <section className="ex-panel-surface p-5">
+        <section className="ex-panel-surface space-y-4 p-5">
           <TimingSafetyPanel config={config} onPatch={patch} />
+          <WindowLockPanel config={config} profileName={activeProfile.name} onPatch={patch} />
         </section>
 
         <LiveTesterPanel config={config} runner={runner} />

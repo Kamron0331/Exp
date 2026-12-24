@@ -5,6 +5,17 @@ use tauri::{LogicalSize, WebviewWindow};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ClickPointPayload {
+    x: i32,
+    y: i32,
+    mouse_btn: u32,
+    click_count: u32,
+    #[serde(default)]
+    delay_ms: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct EnginePayload {
     interval_ms: f64,
     hold_ms: f64,
@@ -18,6 +29,18 @@ struct EnginePayload {
     target_vk: u32,
     text_payload: String,
     legacy_api: bool,
+    #[serde(default)]
+    cursor_drift_px: i32,
+    #[serde(default)]
+    click_points: Vec<ClickPointPayload>,
+    #[serde(default)]
+    lock_enabled: bool,
+    #[serde(default)]
+    stop_if_closed: bool,
+    #[serde(default)]
+    lock_kind: String,
+    #[serde(default)]
+    lock_text: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -26,6 +49,121 @@ struct EngineStatus {
     running: bool,
     count: u64,
     action_req: i32,
+    waiting_for_window: bool,
+    target_closed: bool,
+    active_point_idx: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CapturedSpot {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureRectPayload {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SequenceCapturePayload {
+    #[serde(default = "default_capture_count")]
+    count: usize,
+    #[serde(default)]
+    drift_px: i32,
+    #[serde(default)]
+    lock_enabled: bool,
+    #[serde(default)]
+    lock_kind: String,
+    #[serde(default)]
+    lock_text: String,
+    #[serde(default)]
+    target_hwnd: Option<isize>,
+    #[serde(default)]
+    monitor_rect: Option<CaptureRectPayload>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowShareItem {
+    hwnd: isize,
+    title: String,
+    exe: String,
+    minimized: bool,
+    width: i32,
+    height: i32,
+    thumb_data_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScreenShareItem {
+    id: String,
+    label: String,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    is_primary: bool,
+    thumb_data_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareSourcesResult {
+    windows: Vec<WindowShareItem>,
+    screens: Vec<ScreenShareItem>,
+}
+
+fn default_capture_count() -> usize {
+    3
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SequenceCaptureResult {
+    status: String,
+    points: Vec<CapturedSpot>,
+    target_label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CursorPos {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowInfo {
+    hwnd: isize,
+    title: String,
+    exe: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordedEvent {
+    kind: String,
+    value: String,
+    x: Option<i32>,
+    y: Option<i32>,
+    delay_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecorderStatus {
+    recording: bool,
+    elapsed_ms: u64,
+    events: Vec<RecordedEvent>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,14 +183,18 @@ struct AhkStatus {
 
 #[cfg(windows)]
 mod native {
-    use super::{AhkStatus, EnginePayload, EngineStatus};
+    use super::{
+        AhkStatus, CapturedSpot, CursorPos, EnginePayload, EngineStatus, RecordedEvent,
+        RecorderStatus, ScreenShareItem, SequenceCapturePayload, SequenceCaptureResult,
+        ShareSourcesResult, WindowInfo, WindowShareItem,
+    };
     use std::mem::size_of;
     use std::path::PathBuf;
     use std::process::{Child, Command};
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const INPUT_MOUSE: u32 = 0;
     const INPUT_KEYBOARD: u32 = 1;
@@ -71,6 +213,8 @@ mod native {
     const FLAG_MOD_SHIFT: u32 = 1 << 5;
     const FLAG_MOD_ALT: u32 = 1 << 6;
     const FLAG_MOD_WIN: u32 = 1 << 7;
+    const FLAG_SEQUENCE_CURSOR: u32 = 1 << 8;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
     use std::collections::HashSet;
 
@@ -152,6 +296,8 @@ mod native {
         fn mouse_event(dw_flags: u32, dx: i32, dy: i32, dw_data: u32, dw_extra_info: usize);
         fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
         fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+        fn GetForegroundWindow() -> isize;
         fn GetAsyncKeyState(v_key: i32) -> i16;
         fn MapVirtualKeyW(u_code: u32, u_map_type: u32) -> u32;
         fn GetSystemMetrics(n_index: i32) -> i32;
@@ -185,6 +331,56 @@ mod native {
         fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
         fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
         fn SetWindowRgn(hwnd: isize, h_rgn: isize, b_redraw: i32) -> i32;
+        fn MonitorFromWindow(hwnd: isize, dw_flags: u32) -> isize;
+        fn GetMonitorInfoW(hmonitor: isize, lpmi: *mut MonitorInfo) -> i32;
+        fn GetDC(hwnd: isize) -> isize;
+        fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+        fn RegisterClassW(wc: *const WndClassW) -> u16;
+        fn CreateWindowExW(
+            dw_ex_style: u32,
+            lp_class_name: *const u16,
+            lp_window_name: *const u16,
+            dw_style: u32,
+            x: i32,
+            y: i32,
+            n_width: i32,
+            n_height: i32,
+            hwnd_parent: isize,
+            hmenu: isize,
+            hinstance: isize,
+            lpparam: isize,
+        ) -> isize;
+        fn DestroyWindow(hwnd: isize) -> i32;
+        fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn SetFocus(hwnd: isize) -> isize;
+        fn SetTimer(hwnd: isize, n_id_event: usize, u_elapse: u32, lp_timer_func: isize) -> usize;
+        fn KillTimer(hwnd: isize, u_id_event: usize) -> i32;
+        fn GetMessageW(lp_msg: *mut WinMsg, hwnd: isize, min: u32, max: u32) -> i32;
+        fn TranslateMessage(lp_msg: *const WinMsg) -> i32;
+        fn DispatchMessageW(lp_msg: *const WinMsg) -> isize;
+        fn PostQuitMessage(n_exit_code: i32);
+        fn BeginPaint(hwnd: isize, lp_paint: *mut PaintStruct) -> isize;
+        fn EndPaint(hwnd: isize, lp_paint: *const PaintStruct) -> i32;
+        fn InvalidateRect(hwnd: isize, lp_rect: isize, b_erase: i32) -> i32;
+        fn LoadCursorW(hinstance: isize, lp_cursor_name: *const u16) -> isize;
+        fn SetCursor(hcursor: isize) -> isize;
+        fn FillRect(hdc: isize, lprc: *const Rect, hbr: isize) -> i32;
+        fn FrameRect(hdc: isize, lprc: *const Rect, hbr: isize) -> i32;
+        fn DrawTextW(
+            hdc: isize,
+            lpch_text: *const u16,
+            cch_text: i32,
+            lprc: *mut Rect,
+            format: u32,
+        ) -> i32;
+        fn PrintWindow(hwnd: isize, hdc_blt: isize, n_flags: u32) -> i32;
+        fn EnumDisplayMonitors(
+            hdc: isize,
+            lprc_clip: isize,
+            lpfn_enum: extern "system" fn(isize, isize, *mut Rect, isize) -> i32,
+            dw_data: isize,
+        ) -> i32;
     }
 
     #[link(name = "gdi32")]
@@ -193,7 +389,92 @@ mod native {
         fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> isize;
         fn CombineRgn(hrgn_dst: isize, hrgn_src1: isize, hrgn_src2: isize, i_mode: i32) -> i32;
         fn DeleteObject(ho: isize) -> i32;
+        fn CreateCompatibleDC(hdc: isize) -> isize;
+        fn DeleteDC(hdc: isize) -> i32;
+        fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
+        fn SelectObject(hdc: isize, ho: isize) -> isize;
+        fn BitBlt(
+            hdc: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            hdc_src: isize,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
+        fn CreateSolidBrush(color: u32) -> isize;
+        fn CreatePen(i_style: i32, c_width: i32, color: u32) -> isize;
+        fn MoveToEx(hdc: isize, x: i32, y: i32, lp_pt: isize) -> i32;
+        fn LineTo(hdc: isize, x: i32, y: i32) -> i32;
+        fn Ellipse(hdc: isize, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+        fn SetBkMode(hdc: isize, mode: i32) -> i32;
+        fn SetTextColor(hdc: isize, color: u32) -> u32;
+        fn GetStockObject(i: i32) -> isize;
+        fn CreateFontW(
+            c_height: i32,
+            c_width: i32,
+            c_escapement: i32,
+            c_orientation: i32,
+            c_weight: i32,
+            b_italic: u32,
+            b_underline: u32,
+            b_strike_out: u32,
+            i_char_set: u32,
+            i_out_precision: u32,
+            i_clip_precision: u32,
+            i_quality: u32,
+            i_pitch_and_family: u32,
+            psz_face_name: *const u16,
+        ) -> isize;
+        fn SetStretchBltMode(hdc: isize, mode: i32) -> i32;
+        fn SetBrushOrgEx(hdc: isize, x: i32, y: i32, lp_pt: isize) -> i32;
+        fn StretchBlt(
+            hdc_dest: isize,
+            x_dest: i32,
+            y_dest: i32,
+            w_dest: i32,
+            h_dest: i32,
+            hdc_src: isize,
+            x_src: i32,
+            y_src: i32,
+            w_src: i32,
+            h_src: i32,
+            rop: u32,
+        ) -> i32;
+        fn GetDIBits(
+            hdc: isize,
+            hbm: isize,
+            start: u32,
+            c_lines: u32,
+            lpv_bits: *mut u8,
+            lpbmi: *mut BitmapInfoHeader,
+            usage: u32,
+        ) -> i32;
     }
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Default)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    const HALFTONE: i32 = 4;
+    const PW_RENDERFULLCONTENT: u32 = 2;
+    const MONITORINFOF_PRIMARY: u32 = 1;
+    const THUMB_W: i32 = 240;
+    const THUMB_H: i32 = 135;
 
     const RGN_OR: i32 = 2;
 
@@ -243,7 +524,87 @@ mod native {
     extern "system" {
         fn QueryPerformanceCounter(lp_performance_count: *mut i64) -> i32;
         fn QueryPerformanceFrequency(lp_frequency: *mut i64) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn CloseHandle(h_object: isize) -> i32;
+        fn QueryFullProcessImageNameW(
+            h_process: isize,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
     }
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Default)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+
+    #[repr(C)]
+    struct WndClassW {
+        style: u32,
+        lpfn_wnd_proc: extern "system" fn(isize, u32, usize, isize) -> isize,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: isize,
+        h_icon: isize,
+        h_cursor: isize,
+        hbr_background: isize,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct WinMsg {
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: Point,
+    }
+
+    #[repr(C)]
+    struct PaintStruct {
+        hdc: isize,
+        f_erase: i32,
+        rc_paint: Rect,
+        f_restore: i32,
+        f_inc_update: i32,
+        rgb_reserved: [u8; 32],
+    }
+
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const CAPTUREBLT: u32 = 0x4000_0000;
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_TOPMOST_U32: u32 = 0x0000_0008;
+    const WS_POPUP_U32: u32 = 0x8000_0000;
+    const WS_VISIBLE_U32: u32 = 0x1000_0000;
+    const SW_SHOW_WIN: i32 = 5;
+    const WM_PAINT: u32 = 0x000F;
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_RBUTTONDOWN: u32 = 0x0204;
+    const WM_TIMER: u32 = 0x0113;
+    const WM_SETCURSOR: u32 = 0x0020;
+    const IDC_CROSS: usize = 32515;
+    const PS_SOLID: i32 = 0;
+    const PS_DASH: i32 = 1;
+    const NULL_BRUSH: i32 = 5;
+    const TRANSPARENT_BK: i32 = 1;
+    const DT_CENTER: u32 = 0x0001;
+    const DT_VCENTER: u32 = 0x0004;
+    const DT_SINGLELINE: u32 = 0x0020;
+    const TIMER_WATCH_TARGET: usize = 1;
+    const TIMER_FINISH_BEAT: usize = 2;
 
     #[link(name = "winmm")]
     extern "system" {
@@ -253,8 +614,12 @@ mod native {
 
     static RUNNING: AtomicBool = AtomicBool::new(false);
     static COUNT: AtomicU64 = AtomicU64::new(0);
+    static WAITING_FOR_WINDOW: AtomicBool = AtomicBool::new(false);
+    static TARGET_CLOSED: AtomicBool = AtomicBool::new(false);
+    static ACTIVE_POINT_IDX: AtomicI32 = AtomicI32::new(-1);
     static HOT_VK: AtomicI32 = AtomicI32::new(0x75); // F6
     static KILL_VK: AtomicI32 = AtomicI32::new(0x77); // F8
+    static OVERLAY_BUSY: AtomicBool = AtomicBool::new(false);
 
     use std::sync::atomic::AtomicIsize;
 
@@ -473,11 +838,1268 @@ mod native {
         HOTKEY_BLOCKED.store(blocked, Ordering::Relaxed);
     }
 
+    fn xorshift64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        if x == 0 {
+            x = 0x9e37_79b9_7f4a_7c15;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
+
+    fn apply_drift(x: i32, y: i32, radius: i32, rng: &mut u64) -> (i32, i32) {
+        if radius <= 0 {
+            return (x, y);
+        }
+        let r = radius.min(50) as f64;
+        let u1 = (xorshift64(rng) as f64) / (u64::MAX as f64);
+        let u2 = (xorshift64(rng) as f64) / (u64::MAX as f64);
+        let angle = u1 * std::f64::consts::TAU;
+        let dist = u2.sqrt() * r;
+        (
+            x + (angle.cos() * dist).round() as i32,
+            y + (angle.sin() * dist).round() as i32,
+        )
+    }
+
+    fn read_window_title(hwnd: isize) -> String {
+        if hwnd == 0 {
+            return String::new();
+        }
+        let mut buf = [0u16; 512];
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
+
+    fn read_window_exe(hwnd: isize) -> String {
+        if hwnd == 0 {
+            return String::new();
+        }
+        let mut pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == 0 {
+            return String::new();
+        }
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h == 0 {
+            return String::new();
+        }
+        let mut buf = [0u16; 512];
+        let mut size = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size) };
+        unsafe { CloseHandle(h) };
+        if ok == 0 || size == 0 {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&buf[..size as usize]);
+        full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string()
+    }
+
+    pub fn get_cursor_pos() -> CursorPos {
+        let mut pt = Point::default();
+        unsafe { GetCursorPos(&mut pt) };
+        CursorPos { x: pt.x, y: pt.y }
+    }
+
+    pub fn get_foreground_window() -> WindowInfo {
+        let hwnd = unsafe { GetForegroundWindow() };
+        WindowInfo {
+            hwnd,
+            title: read_window_title(hwnd),
+            exe: read_window_exe(hwnd),
+        }
+    }
+
+    extern "system" fn list_win_cb(hwnd: isize, lparam: isize) -> i32 {
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            return 1;
+        }
+        let title = read_window_title(hwnd);
+        if title.trim().is_empty() {
+            return 1;
+        }
+        let out = unsafe { &mut *(lparam as *mut Vec<WindowInfo>) };
+        if out.len() < 48 {
+            out.push(WindowInfo {
+                hwnd,
+                title,
+                exe: read_window_exe(hwnd),
+            });
+        }
+        1
+    }
+
+    pub fn list_open_windows() -> Vec<WindowInfo> {
+        let mut out: Vec<WindowInfo> = Vec::new();
+        let ptr = &mut out as *mut Vec<WindowInfo> as isize;
+        unsafe { EnumWindows(list_win_cb, ptr) };
+        out
+    }
+
+    fn b64_encode(input: &[u8]) -> String {
+        const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+        let mut i = 0;
+        while i < input.len() {
+            let b0 = input[i];
+            let b1 = if i + 1 < input.len() { input[i + 1] } else { 0 };
+            let b2 = if i + 2 < input.len() { input[i + 2] } else { 0 };
+            out.push(LUT[(b0 >> 2) as usize] as char);
+            out.push(LUT[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+            if i + 1 < input.len() {
+                out.push(LUT[(((b1 & 0x0F) << 2) | (b2 >> 6)) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if i + 2 < input.len() {
+                out.push(LUT[(b2 & 0x3F) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            i += 3;
+        }
+        out
+    }
+
+    fn encode_bmp_data_url(dc: isize, bmp: isize, w: i32, h: i32) -> String {
+        if dc == 0 || bmp == 0 || w <= 0 || h <= 0 {
+            return String::new();
+        }
+        let stride = ((w * 3 + 3) & !3) as usize;
+        let pixel_bytes = stride * (h as usize);
+        let mut bmi = BitmapInfoHeader {
+            bi_size: size_of::<BitmapInfoHeader>() as u32,
+            bi_width: w,
+            bi_height: h,
+            bi_planes: 1,
+            bi_bit_count: 24,
+            bi_compression: 0,
+            bi_size_image: pixel_bytes as u32,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        };
+        let mut pixels = vec![0u8; pixel_bytes];
+        let got = unsafe {
+            GetDIBits(
+                dc,
+                bmp,
+                0,
+                h as u32,
+                pixels.as_mut_ptr(),
+                &mut bmi,
+                0,
+            )
+        };
+        if got == 0 {
+            return String::new();
+        }
+        let file_size = (54 + pixel_bytes) as u32;
+        let mut buf = Vec::with_capacity(file_size as usize);
+        // 14-byte BITMAPFILEHEADER
+        buf.extend_from_slice(b"BM");
+        buf.extend_from_slice(&file_size.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&54u32.to_le_bytes());
+        // 40-byte BITMAPINFOHEADER
+        buf.extend_from_slice(&bmi.bi_size.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_width.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_height.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_planes.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_bit_count.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_compression.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_size_image.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_x_pels_per_meter.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_y_pels_per_meter.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_clr_used.to_le_bytes());
+        buf.extend_from_slice(&bmi.bi_clr_important.to_le_bytes());
+        buf.extend_from_slice(&pixels);
+        format!("data:image/bmp;base64,{}", b64_encode(&buf))
+    }
+
+    fn blit_letterbox_thumb(src_dc: isize, src_x: i32, src_y: i32, src_w: i32, src_h: i32) -> String {
+        if src_dc == 0 || src_w <= 0 || src_h <= 0 {
+            return String::new();
+        }
+        unsafe {
+            let screen_dc = GetDC(0);
+            if screen_dc == 0 {
+                return String::new();
+            }
+            let dst_dc = CreateCompatibleDC(screen_dc);
+            let dst_bmp = CreateCompatibleBitmap(screen_dc, THUMB_W, THUMB_H);
+            ReleaseDC(0, screen_dc);
+            if dst_dc == 0 || dst_bmp == 0 {
+                if dst_bmp != 0 {
+                    DeleteObject(dst_bmp);
+                }
+                if dst_dc != 0 {
+                    DeleteDC(dst_dc);
+                }
+                return String::new();
+            }
+            let old_bmp = SelectObject(dst_dc, dst_bmp);
+            let bg = CreateSolidBrush(0x0018_1311);
+            let full_rc = Rect {
+                left: 0,
+                top: 0,
+                right: THUMB_W,
+                bottom: THUMB_H,
+            };
+            FillRect(dst_dc, &full_rc, bg);
+            DeleteObject(bg);
+
+            let scale_x = (THUMB_W as f64) / (src_w as f64);
+            let scale_y = (THUMB_H as f64) / (src_h as f64);
+            let scale = scale_x.min(scale_y);
+            let dw = ((src_w as f64) * scale).round().max(1.0) as i32;
+            let dh = ((src_h as f64) * scale).round().max(1.0) as i32;
+            let dx = (THUMB_W - dw) / 2;
+            let dy = (THUMB_H - dh) / 2;
+
+            SetStretchBltMode(dst_dc, HALFTONE);
+            SetBrushOrgEx(dst_dc, 0, 0, 0);
+            StretchBlt(dst_dc, dx, dy, dw, dh, src_dc, src_x, src_y, src_w, src_h, SRCCOPY);
+
+            let url = encode_bmp_data_url(dst_dc, dst_bmp, THUMB_W, THUMB_H);
+            SelectObject(dst_dc, old_bmp);
+            DeleteObject(dst_bmp);
+            DeleteDC(dst_dc);
+            url
+        }
+    }
+
+    fn capture_window_thumb(hwnd: isize, w: i32, h: i32, left: i32, top: i32) -> String {
+        if w < 16 || h < 16 {
+            return String::new();
+        }
+        unsafe {
+            let screen_dc = GetDC(0);
+            if screen_dc == 0 {
+                return String::new();
+            }
+            let src_dc = CreateCompatibleDC(screen_dc);
+            let src_bmp = CreateCompatibleBitmap(screen_dc, w, h);
+            if src_dc == 0 || src_bmp == 0 {
+                if src_bmp != 0 {
+                    DeleteObject(src_bmp);
+                }
+                if src_dc != 0 {
+                    DeleteDC(src_dc);
+                }
+                ReleaseDC(0, screen_dc);
+                return String::new();
+            }
+            let old = SelectObject(src_dc, src_bmp);
+            let printed = PrintWindow(hwnd, src_dc, PW_RENDERFULLCONTENT) != 0;
+            if !printed {
+                BitBlt(src_dc, 0, 0, w, h, screen_dc, left, top, SRCCOPY | CAPTUREBLT);
+            }
+            ReleaseDC(0, screen_dc);
+            let url = blit_letterbox_thumb(src_dc, 0, 0, w, h);
+            SelectObject(src_dc, old);
+            DeleteObject(src_bmp);
+            DeleteDC(src_dc);
+            url
+        }
+    }
+
+    struct ShareWinCollect {
+        exclude_hwnd: isize,
+        out: Vec<WindowShareItem>,
+    }
+
+    extern "system" fn share_win_cb(hwnd: isize, lparam: isize) -> i32 {
+        let ctx = unsafe { &mut *(lparam as *mut ShareWinCollect) };
+        if ctx.out.len() >= 18 || hwnd == 0 || hwnd == ctx.exclude_hwnd {
+            return 1;
+        }
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            return 1;
+        }
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+        // Skip hidden tool windows
+        if (ex_style & 0x80) != 0 && (ex_style & 0x0004_0000) == 0 {
+            return 1;
+        }
+        let title = read_window_title(hwnd);
+        let trimmed = title.trim();
+        if trimmed.is_empty()
+            || matches!(
+                trimmed,
+                "Program Manager"
+                    | "Windows Input Experience"
+                    | "Microsoft Text Input Application"
+                    | "ExpieTask Screen Picker"
+            )
+        {
+            return 1;
+        }
+        let minimized = unsafe { IsIconic(hwnd) } != 0;
+        let mut rc = Rect::default();
+        let (w, h, left, top) = if !minimized && unsafe { GetWindowRect(hwnd, &mut rc) } != 0 {
+            (
+                (rc.right - rc.left).max(0),
+                (rc.bottom - rc.top).max(0),
+                rc.left,
+                rc.top,
+            )
+        } else {
+            (0, 0, 0, 0)
+        };
+        if !minimized && (w < 80 || h < 60) {
+            return 1;
+        }
+        let thumb_data_url = if minimized {
+            String::new()
+        } else {
+            capture_window_thumb(hwnd, w, h, left, top)
+        };
+        ctx.out.push(WindowShareItem {
+            hwnd,
+            title: trimmed.to_string(),
+            exe: read_window_exe(hwnd),
+            minimized,
+            width: w,
+            height: h,
+            thumb_data_url,
+        });
+        1
+    }
+
+    extern "system" fn share_mon_cb(
+        hmon: isize,
+        _hdc: isize,
+        _rc: *mut Rect,
+        lparam: isize,
+    ) -> i32 {
+        let out = unsafe { &mut *(lparam as *mut Vec<ScreenShareItem>) };
+        let mut mi = MonitorInfo {
+            cb_size: size_of::<MonitorInfo>() as u32,
+            rc_monitor: Rect::default(),
+            rc_work: Rect::default(),
+            dw_flags: 0,
+        };
+        if unsafe { GetMonitorInfoW(hmon, &mut mi) } == 0 {
+            return 1;
+        }
+        let x = mi.rc_monitor.left;
+        let y = mi.rc_monitor.top;
+        let width = (mi.rc_monitor.right - mi.rc_monitor.left).max(1);
+        let height = (mi.rc_monitor.bottom - mi.rc_monitor.top).max(1);
+        let is_primary = (mi.dw_flags & MONITORINFOF_PRIMARY) != 0;
+        let screen_dc = unsafe { GetDC(0) };
+        let thumb_data_url = if screen_dc != 0 {
+            let url = blit_letterbox_thumb(screen_dc, x, y, width, height);
+            unsafe { ReleaseDC(0, screen_dc) };
+            url
+        } else {
+            String::new()
+        };
+        let idx = out.len() + 1;
+        out.push(ScreenShareItem {
+            id: format!("screen-{idx}"),
+            label: if is_primary {
+                format!("Screen {idx} (Primary)")
+            } else {
+                format!("Screen {idx}")
+            },
+            x,
+            y,
+            width,
+            height,
+            is_primary,
+            thumb_data_url,
+        });
+        1
+    }
+
+    pub fn list_share_sources(main_hwnd: isize) -> ShareSourcesResult {
+        let mut win_ctx = ShareWinCollect {
+            exclude_hwnd: main_hwnd,
+            out: Vec::new(),
+        };
+        let w_ptr = &mut win_ctx as *mut ShareWinCollect as isize;
+        unsafe { EnumWindows(share_win_cb, w_ptr) };
+
+        let mut screens: Vec<ScreenShareItem> = Vec::new();
+        let s_ptr = &mut screens as *mut Vec<ScreenShareItem> as isize;
+        unsafe { EnumDisplayMonitors(0, 0, share_mon_cb, s_ptr) };
+
+        ShareSourcesResult {
+            windows: win_ctx.out,
+            screens,
+        }
+    }
+
+    fn matches_window_lock(kind: &str, needle_low: &str) -> bool {
+        if needle_low.is_empty() {
+            return true;
+        }
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd == 0 {
+            return false;
+        }
+        if kind == "exe" {
+            read_window_exe(hwnd).to_lowercase().contains(needle_low)
+        } else {
+            read_window_title(hwnd).to_lowercase().contains(needle_low)
+        }
+    }
+
+    struct TargetSearch {
+        exclude_hwnd: isize,
+        is_exe: bool,
+        needle_low: String,
+        found_hwnd: isize,
+    }
+
+    extern "system" fn find_target_cb(hwnd: isize, lparam: isize) -> i32 {
+        let ctx = unsafe { &mut *(lparam as *mut TargetSearch) };
+        if hwnd == 0 || hwnd == ctx.exclude_hwnd {
+            return 1;
+        }
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            return 1;
+        }
+        let matched = if ctx.is_exe {
+            let exe = read_window_exe(hwnd);
+            !exe.is_empty() && exe.to_lowercase().contains(&ctx.needle_low)
+        } else {
+            let title = read_window_title(hwnd);
+            !title.is_empty() && title.to_lowercase().contains(&ctx.needle_low)
+        };
+        if matched {
+            ctx.found_hwnd = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    fn find_target_window(kind: &str, needle_low: &str, exclude_hwnd: isize) -> isize {
+        if needle_low.is_empty() {
+            return 0;
+        }
+        let mut ctx = TargetSearch {
+            exclude_hwnd,
+            is_exe: kind == "exe",
+            needle_low: needle_low.to_string(),
+            found_hwnd: 0,
+        };
+        let ptr = &mut ctx as *mut TargetSearch as isize;
+        unsafe { EnumWindows(find_target_cb, ptr) };
+        ctx.found_hwnd
+    }
+
+    fn to_wide_z(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    struct RestoreGuard {
+        main_hwnd: isize,
+        was_main_visible: bool,
+        was_dock_visible: bool,
+    }
+
+    impl Drop for RestoreGuard {
+        fn drop(&mut self) {
+            if self.was_dock_visible {
+                set_ahk_dock_visible(true);
+            }
+            if self.main_hwnd != 0 && self.was_main_visible {
+                unsafe {
+                    ShowWindow(self.main_hwnd, SW_SHOW_WIN);
+                    SetForegroundWindow(self.main_hwnd);
+                }
+            }
+        }
+    }
+
+    struct OverlayData {
+        mon_x: i32,
+        mon_y: i32,
+        width: i32,
+        height: i32,
+        shot_dc: isize,
+        back_dc: isize,
+        target_count: usize,
+        drift_px: i32,
+        target_hwnd: isize,
+        target_label: String,
+        mouse_x: i32,
+        mouse_y: i32,
+        has_mouse: bool,
+        points: Vec<CapturedSpot>,
+        finishing: bool,
+        status: String,
+        crosshair_cursor: isize,
+        font_ui: isize,
+        font_mono: isize,
+    }
+
+    std::thread_local! {
+        static CUR_OVERLAY: std::cell::RefCell<Option<OverlayData>> = const { std::cell::RefCell::new(None) };
+    }
+
+    fn paint_overlay(hwnd: isize) {
+        let mut ps = PaintStruct {
+            hdc: 0,
+            f_erase: 0,
+            rc_paint: Rect::default(),
+            f_restore: 0,
+            f_inc_update: 0,
+            rgb_reserved: [0u8; 32],
+        };
+        let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+        if hdc == 0 {
+            return;
+        }
+        CUR_OVERLAY.with(|cell| {
+            let borrow = cell.borrow();
+            let Some(d) = borrow.as_ref() else { return };
+            unsafe {
+                let dst = d.back_dc;
+                BitBlt(dst, 0, 0, d.width, d.height, d.shot_dc, 0, 0, SRCCOPY);
+                SetBkMode(dst, TRANSPARENT_BK);
+
+                // Precision crosshair hairlines with subtle dark backing
+                if d.has_mouse {
+                    let dark_pen = CreatePen(PS_SOLID, 3, 0x0000_0000);
+                    let old_p = SelectObject(dst, dark_pen);
+                    MoveToEx(dst, d.mouse_x, 0, 0);
+                    LineTo(dst, d.mouse_x, d.height);
+                    MoveToEx(dst, 0, d.mouse_y, 0);
+                    LineTo(dst, d.width, d.mouse_y);
+                    SelectObject(dst, old_p);
+                    DeleteObject(dark_pen);
+
+                    let light_pen = CreatePen(PS_SOLID, 1, 0x00FF_FFFF);
+                    let old_p = SelectObject(dst, light_pen);
+                    MoveToEx(dst, d.mouse_x, 0, 0);
+                    LineTo(dst, d.mouse_x, d.height);
+                    MoveToEx(dst, 0, d.mouse_y, 0);
+                    LineTo(dst, d.width, d.mouse_y);
+                    SelectObject(dst, old_p);
+                    DeleteObject(light_pen);
+                }
+
+                // Placed numbered markers + optional drift preview ring
+                let accent_bgr: u32 = 0x00FF_A85E; // #5ea8ff
+                let accent_brush = CreateSolidBrush(accent_bgr);
+                let ring_pen = CreatePen(PS_SOLID, 2, 0x0000_0000);
+                let drift_pen = CreatePen(PS_DASH, 1, accent_bgr);
+                let null_brush = GetStockObject(NULL_BRUSH);
+                let old_f_num = SelectObject(dst, d.font_mono);
+
+                for (idx, pt) in d.points.iter().enumerate() {
+                    let lx = pt.x - d.mon_x;
+                    let ly = pt.y - d.mon_y;
+
+                    if d.drift_px > 0 {
+                        let r = d.drift_px;
+                        let ob = SelectObject(dst, null_brush);
+                        let op = SelectObject(dst, drift_pen);
+                        Ellipse(dst, lx - r, ly - r, lx + r, ly + r);
+                        SelectObject(dst, op);
+                        SelectObject(dst, ob);
+                    }
+
+                    let ob = SelectObject(dst, accent_brush);
+                    let op = SelectObject(dst, ring_pen);
+                    Ellipse(dst, lx - 14, ly - 14, lx + 14, ly + 14);
+                    SelectObject(dst, op);
+                    SelectObject(dst, ob);
+
+                    let num_w = to_wide_z(&(idx + 1).to_string());
+                    let mut rc = Rect {
+                        left: lx - 14,
+                        top: ly - 14,
+                        right: lx + 14,
+                        bottom: ly + 14,
+                    };
+                    SetTextColor(dst, 0x0018_100C);
+                    DrawTextW(
+                        dst,
+                        num_w.as_ptr(),
+                        -1,
+                        &mut rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                }
+
+                SelectObject(dst, old_f_num);
+                DeleteObject(accent_brush);
+                DeleteObject(ring_pen);
+                DeleteObject(drift_pen);
+
+                // Floating top-center guide bar
+                let bar_w = 430.min(d.width - 24).max(220);
+                let bar_h = 36;
+                let bar_x = (d.width - bar_w) / 2;
+                let bar_y = 18;
+                let mut bar_rc = Rect {
+                    left: bar_x,
+                    top: bar_y,
+                    right: bar_x + bar_w,
+                    bottom: bar_y + bar_h,
+                };
+                let bar_bg = CreateSolidBrush(0x0024_1811); // dark slate
+                let bar_bdr = CreateSolidBrush(0x0052_4236);
+                FillRect(dst, &bar_rc, bar_bg);
+                FrameRect(dst, &bar_rc, bar_bdr);
+                DeleteObject(bar_bg);
+                DeleteObject(bar_bdr);
+
+                let label_prefix = if d.target_label.is_empty() {
+                    "Click 3 spots".to_string()
+                } else {
+                    d.target_label.clone()
+                };
+                let guide = format!(
+                    "{}  ·  {}/{}   |   Right-click Undo   |   Esc Cancel",
+                    label_prefix,
+                    d.points.len().min(d.target_count),
+                    d.target_count
+                );
+                let guide_w = to_wide_z(&guide);
+                let old_f = SelectObject(dst, d.font_ui);
+                SetTextColor(dst, 0x00F8_F4F2);
+                DrawTextW(
+                    dst,
+                    guide_w.as_ptr(),
+                    -1,
+                    &mut bar_rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+                SelectObject(dst, old_f);
+
+                // Live coordinate readout near cursor
+                if d.has_mouse {
+                    let gx = d.mon_x + d.mouse_x;
+                    let gy = d.mon_y + d.mouse_y;
+                    let coord = format!("{}, {}", gx, gy);
+                    let coord_w = to_wide_z(&coord);
+                    let rw = 96;
+                    let rh = 24;
+                    let rx = if d.mouse_x > d.width - rw - 18 {
+                        d.mouse_x - rw - 12
+                    } else {
+                        d.mouse_x + 14
+                    };
+                    let ry = if d.mouse_y < 42 {
+                        d.mouse_y + 14
+                    } else {
+                        d.mouse_y - rh - 10
+                    };
+                    let mut c_rc = Rect {
+                        left: rx,
+                        top: ry,
+                        right: rx + rw,
+                        bottom: ry + rh,
+                    };
+                    let c_bg = CreateSolidBrush(0x0024_1811);
+                    let c_bdr = CreateSolidBrush(0x0052_4236);
+                    FillRect(dst, &c_rc, c_bg);
+                    FrameRect(dst, &c_rc, c_bdr);
+                    DeleteObject(c_bg);
+                    DeleteObject(c_bdr);
+
+                    let old_f2 = SelectObject(dst, d.font_mono);
+                    SetTextColor(dst, 0x00FF_FFFF);
+                    DrawTextW(
+                        dst,
+                        coord_w.as_ptr(),
+                        -1,
+                        &mut c_rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                    SelectObject(dst, old_f2);
+                }
+
+                BitBlt(hdc, 0, 0, d.width, d.height, dst, 0, 0, SRCCOPY);
+            }
+        });
+        unsafe { EndPaint(hwnd, &ps) };
+    }
+
+    extern "system" fn overlay_wnd_proc(
+        hwnd: isize,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        match msg {
+            WM_ERASEBKGND => 1,
+            WM_SETCURSOR => {
+                CUR_OVERLAY.with(|cell| {
+                    if let Some(d) = cell.borrow().as_ref() {
+                        if d.crosshair_cursor != 0 {
+                            unsafe { SetCursor(d.crosshair_cursor) };
+                        }
+                    }
+                });
+                1
+            }
+            WM_PAINT => {
+                paint_overlay(hwnd);
+                0
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                CUR_OVERLAY.with(|cell| {
+                    if let Some(d) = cell.borrow_mut().as_mut() {
+                        d.mouse_x = x;
+                        d.mouse_y = y;
+                        d.has_mouse = true;
+                    }
+                });
+                unsafe { InvalidateRect(hwnd, 0, 0) };
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                let start_finish = CUR_OVERLAY.with(|cell| {
+                    let mut borrow = cell.borrow_mut();
+                    let Some(d) = borrow.as_mut() else {
+                        return false;
+                    };
+                    if d.finishing {
+                        return false;
+                    }
+                    d.points.push(CapturedSpot {
+                        x: d.mon_x + x,
+                        y: d.mon_y + y,
+                    });
+                    if d.points.len() >= d.target_count {
+                        d.finishing = true;
+                        d.status = "picked".into();
+                        return true;
+                    }
+                    false
+                });
+                unsafe { InvalidateRect(hwnd, 0, 0) };
+                if start_finish {
+                    unsafe { SetTimer(hwnd, TIMER_FINISH_BEAT, 150, 0) };
+                }
+                0
+            }
+            WM_RBUTTONDOWN => {
+                CUR_OVERLAY.with(|cell| {
+                    if let Some(d) = cell.borrow_mut().as_mut() {
+                        if !d.finishing {
+                            d.points.pop();
+                        }
+                    }
+                });
+                unsafe { InvalidateRect(hwnd, 0, 0) };
+                0
+            }
+            WM_KEYDOWN => {
+                if wparam == 0x1B {
+                    // Escape cancels capture
+                    CUR_OVERLAY.with(|cell| {
+                        if let Some(d) = cell.borrow_mut().as_mut() {
+                            d.status = "cancelled".into();
+                            d.points.clear();
+                        }
+                    });
+                    unsafe {
+                        DestroyWindow(hwnd);
+                        PostQuitMessage(0);
+                    }
+                    return 0;
+                }
+                if wparam == 0x08 {
+                    // Backspace undoes last spot
+                    CUR_OVERLAY.with(|cell| {
+                        if let Some(d) = cell.borrow_mut().as_mut() {
+                            if !d.finishing {
+                                d.points.pop();
+                            }
+                        }
+                    });
+                    unsafe { InvalidateRect(hwnd, 0, 0) };
+                    return 0;
+                }
+                0
+            }
+            WM_TIMER => {
+                if wparam == TIMER_FINISH_BEAT {
+                    unsafe {
+                        KillTimer(hwnd, TIMER_FINISH_BEAT);
+                        DestroyWindow(hwnd);
+                        PostQuitMessage(0);
+                    }
+                    return 0;
+                }
+                if wparam == TIMER_WATCH_TARGET {
+                    let target_gone = CUR_OVERLAY.with(|cell| {
+                        let mut borrow = cell.borrow_mut();
+                        let Some(d) = borrow.as_mut() else {
+                            return false;
+                        };
+                        if d.target_hwnd != 0
+                            && unsafe {
+                                IsWindow(d.target_hwnd) == 0 || IsWindowVisible(d.target_hwnd) == 0
+                            }
+                        {
+                            d.status = "target_closed".into();
+                            d.points.clear();
+                            return true;
+                        }
+                        false
+                    });
+                    if target_gone {
+                        unsafe {
+                            KillTimer(hwnd, TIMER_WATCH_TARGET);
+                            DestroyWindow(hwnd);
+                            PostQuitMessage(0);
+                        }
+                    }
+                    return 0;
+                }
+                0
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    pub fn capture_sequence_spots(
+        main_hwnd: isize,
+        payload: SequenceCapturePayload,
+    ) -> SequenceCaptureResult {
+        if OVERLAY_BUSY.swap(true, Ordering::SeqCst) {
+            return SequenceCaptureResult {
+                status: "cancelled".into(),
+                points: Vec::new(),
+                target_label: String::new(),
+            };
+        }
+        struct BusyReset;
+        impl Drop for BusyReset {
+            fn drop(&mut self) {
+                OVERLAY_BUSY.store(false, Ordering::SeqCst);
+            }
+        }
+        let _busy = BusyReset;
+
+        let target_count = payload.count.clamp(1, 12);
+        let drift_px = payload.drift_px.clamp(0, 50);
+        let raw_label = payload.lock_text.trim().to_string();
+        let needle_low = raw_label.to_lowercase();
+
+        // Pre-flight explicit monitor / target window check before hiding ExpieTask
+        let mut target_hwnd: isize = 0;
+        let (mon_x, mon_y, mon_w, mon_h) = if let Some(mr) = payload.monitor_rect.as_ref() {
+            (mr.x, mr.y, mr.width.max(1), mr.height.max(1))
+        } else {
+            let monitor = if let Some(explicit) = payload.target_hwnd.filter(|&h| h != 0) {
+                if unsafe { IsWindow(explicit) } == 0 {
+                    return SequenceCaptureResult {
+                        status: "not_found".into(),
+                        points: Vec::new(),
+                        target_label: raw_label,
+                    };
+                }
+                if unsafe { IsIconic(explicit) } != 0 {
+                    return SequenceCaptureResult {
+                        status: "minimized".into(),
+                        points: Vec::new(),
+                        target_label: raw_label,
+                    };
+                }
+                target_hwnd = explicit;
+                unsafe { MonitorFromWindow(explicit, MONITOR_DEFAULTTONEAREST) }
+            } else if payload.lock_enabled && !needle_low.is_empty() {
+                target_hwnd = find_target_window(&payload.lock_kind, &needle_low, main_hwnd);
+                if target_hwnd == 0 {
+                    return SequenceCaptureResult {
+                        status: "not_found".into(),
+                        points: Vec::new(),
+                        target_label: raw_label,
+                    };
+                }
+                if unsafe { IsIconic(target_hwnd) } != 0 {
+                    return SequenceCaptureResult {
+                        status: "minimized".into(),
+                        points: Vec::new(),
+                        target_label: raw_label,
+                    };
+                }
+                unsafe { MonitorFromWindow(target_hwnd, MONITOR_DEFAULTTONEAREST) }
+            } else {
+                unsafe { MonitorFromWindow(main_hwnd, MONITOR_DEFAULTTONEAREST) }
+            };
+
+            let mut mi = MonitorInfo {
+                cb_size: size_of::<MonitorInfo>() as u32,
+                rc_monitor: Rect::default(),
+                rc_work: Rect::default(),
+                dw_flags: 0,
+            };
+            if monitor == 0 || unsafe { GetMonitorInfoW(monitor, &mut mi) } == 0 {
+                return SequenceCaptureResult {
+                    status: "error".into(),
+                    points: Vec::new(),
+                    target_label: raw_label,
+                };
+            }
+            (
+                mi.rc_monitor.left,
+                mi.rc_monitor.top,
+                (mi.rc_monitor.right - mi.rc_monitor.left).max(1),
+                (mi.rc_monitor.bottom - mi.rc_monitor.top).max(1),
+            )
+        };
+
+        // Hide ExpieTask (and docked AHK window) with guaranteed restoration on exit
+        let was_main_visible = main_hwnd != 0 && unsafe { IsWindowVisible(main_hwnd) } != 0;
+        let was_dock_visible = DOCK_ACTIVE.load(Ordering::Relaxed) && DOCK_VISIBLE.load(Ordering::Relaxed);
+        let _restore = RestoreGuard {
+            main_hwnd,
+            was_main_visible,
+            was_dock_visible,
+        };
+        if was_dock_visible {
+            set_ahk_dock_visible(false);
+        }
+        if main_hwnd != 0 && was_main_visible {
+            unsafe { ShowWindow(main_hwnd, SW_HIDE) };
+        }
+        thread::sleep(Duration::from_millis(180));
+
+        // Capture live monitor framebuffer via GDI BitBlt
+        let screen_dc = unsafe { GetDC(0) };
+        if screen_dc == 0 {
+            return SequenceCaptureResult {
+                status: "error".into(),
+                points: Vec::new(),
+                target_label: raw_label,
+            };
+        }
+        let shot_dc = unsafe { CreateCompatibleDC(screen_dc) };
+        let shot_bmp = unsafe { CreateCompatibleBitmap(screen_dc, mon_w, mon_h) };
+        let back_dc = unsafe { CreateCompatibleDC(screen_dc) };
+        let back_bmp = unsafe { CreateCompatibleBitmap(screen_dc, mon_w, mon_h) };
+        if shot_dc == 0 || shot_bmp == 0 || back_dc == 0 || back_bmp == 0 {
+            unsafe {
+                if shot_bmp != 0 {
+                    DeleteObject(shot_bmp);
+                }
+                if shot_dc != 0 {
+                    DeleteDC(shot_dc);
+                }
+                if back_bmp != 0 {
+                    DeleteObject(back_bmp);
+                }
+                if back_dc != 0 {
+                    DeleteDC(back_dc);
+                }
+                ReleaseDC(0, screen_dc);
+            }
+            return SequenceCaptureResult {
+                status: "error".into(),
+                points: Vec::new(),
+                target_label: raw_label,
+            };
+        }
+        let old_shot = unsafe { SelectObject(shot_dc, shot_bmp) };
+        let old_back = unsafe { SelectObject(back_dc, back_bmp) };
+        unsafe {
+            BitBlt(shot_dc, 0, 0, mon_w, mon_h, screen_dc, mon_x, mon_y, SRCCOPY | CAPTUREBLT);
+            ReleaseDC(0, screen_dc);
+        }
+
+        let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
+        let cls_name = to_wide_z("ExpieTaskFreezePickerClass");
+        let crosshair = unsafe { LoadCursorW(0, IDC_CROSS as *const u16) };
+        let wc = WndClassW {
+            style: 0,
+            lpfn_wnd_proc: overlay_wnd_proc,
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: hinst,
+            h_icon: 0,
+            h_cursor: crosshair,
+            hbr_background: 0,
+            lpsz_menu_name: std::ptr::null(),
+            lpsz_class_name: cls_name.as_ptr(),
+        };
+        unsafe { RegisterClassW(&wc) };
+
+        let ui_face = to_wide_z("Segoe UI");
+        let mono_face = to_wide_z("Consolas");
+        let font_ui = unsafe { CreateFontW(-13, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, ui_face.as_ptr()) };
+        let font_mono = unsafe { CreateFontW(-13, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, mono_face.as_ptr()) };
+
+        CUR_OVERLAY.with(|cell| {
+            *cell.borrow_mut() = Some(OverlayData {
+                mon_x,
+                mon_y,
+                width: mon_w,
+                height: mon_h,
+                shot_dc,
+                back_dc,
+                target_count,
+                drift_px,
+                target_hwnd,
+                target_label: raw_label.clone(),
+                mouse_x: mon_w / 2,
+                mouse_y: mon_h / 2,
+                has_mouse: false,
+                points: Vec::with_capacity(target_count),
+                finishing: false,
+                status: "cancelled".into(),
+                crosshair_cursor: crosshair,
+                font_ui,
+                font_mono,
+            });
+        });
+
+        let title = to_wide_z("ExpieTask Screen Picker");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST_U32 | WS_EX_TOOLWINDOW,
+                cls_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP_U32 | WS_VISIBLE_U32,
+                mon_x,
+                mon_y,
+                mon_w,
+                mon_h,
+                0,
+                0,
+                hinst,
+                0,
+            )
+        };
+
+        if hwnd != 0 {
+            unsafe {
+                SetForegroundWindow(hwnd);
+                SetFocus(hwnd);
+                if target_hwnd != 0 {
+                    SetTimer(hwnd, TIMER_WATCH_TARGET, 140, 0);
+                }
+            }
+            let mut msg = WinMsg::default();
+            while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+
+        let (status, points) = CUR_OVERLAY.with(|cell| {
+            if let Some(d) = cell.borrow_mut().take() {
+                (d.status, d.points)
+            } else {
+                ("error".into(), Vec::new())
+            }
+        });
+
+        unsafe {
+            if font_ui != 0 {
+                DeleteObject(font_ui);
+            }
+            if font_mono != 0 {
+                DeleteObject(font_mono);
+            }
+            SelectObject(shot_dc, old_shot);
+            SelectObject(back_dc, old_back);
+            DeleteObject(shot_bmp);
+            DeleteObject(back_bmp);
+            DeleteDC(shot_dc);
+            DeleteDC(back_dc);
+        }
+
+        SequenceCaptureResult {
+            status,
+            points,
+            target_label: raw_label,
+        }
+    }
+
+    struct RecorderState {
+        recording: bool,
+        started: Option<Instant>,
+        events: Vec<RecordedEvent>,
+        gen: u64,
+    }
+
+    fn recorder_state() -> &'static Mutex<RecorderState> {
+        static REC: OnceLock<Mutex<RecorderState>> = OnceLock::new();
+        REC.get_or_init(|| {
+            Mutex::new(RecorderState {
+                recording: false,
+                started: None,
+                events: Vec::new(),
+                gen: 0,
+            })
+        })
+    }
+
+    fn vk_to_ahk_label(vk: i32) -> String {
+        match vk {
+            0x08 => "Backspace".into(),
+            0x09 => "Tab".into(),
+            0x0D => "Enter".into(),
+            0x10 | 0xA0 | 0xA1 => "Shift".into(),
+            0x11 | 0xA2 | 0xA3 => "Ctrl".into(),
+            0x12 | 0xA4 | 0xA5 => "Alt".into(),
+            0x1B => "Escape".into(),
+            0x20 => "Space".into(),
+            0x21 => "PgUp".into(),
+            0x22 => "PgDn".into(),
+            0x23 => "End".into(),
+            0x24 => "Home".into(),
+            0x25 => "Left".into(),
+            0x26 => "Up".into(),
+            0x27 => "Right".into(),
+            0x28 => "Down".into(),
+            0x2D => "Insert".into(),
+            0x2E => "Delete".into(),
+            0x30..=0x39 => ((vk as u8) as char).to_string(),
+            0x41..=0x5A => (((vk as u8) + 32) as char).to_string(),
+            0x70..=0x7B => format!("F{}", vk - 0x6F),
+            _ => format!("vk{:02X}", vk),
+        }
+    }
+
+    pub fn start_recorder(capture_clicks: bool, capture_keys: bool, stop_vk: i32) -> bool {
+        let gen = {
+            let mut st = recorder_state().lock().unwrap();
+            st.gen += 1;
+            st.recording = true;
+            st.started = Some(Instant::now());
+            st.events.clear();
+            st.gen
+        };
+
+        thread::spawn(move || {
+            let mut prev = [false; 256];
+            // Seed current key state so held trigger keys do not emit false events
+            for vk in 1..255i32 {
+                prev[vk as usize] = unsafe { GetAsyncKeyState(vk) } < 0;
+            }
+            let mut last_ev = Instant::now();
+            let stop_key = if stop_vk > 0 && stop_vk < 255 {
+                stop_vk
+            } else {
+                0x77 // F8
+            };
+
+            loop {
+                thread::sleep(Duration::from_millis(8));
+                let still_on = {
+                    let st = recorder_state().lock().unwrap();
+                    st.recording && st.gen == gen
+                };
+                if !still_on {
+                    break;
+                }
+
+                let stop_down = unsafe { GetAsyncKeyState(stop_key) } < 0;
+                if stop_down && !prev[stop_key as usize] {
+                    let mut st = recorder_state().lock().unwrap();
+                    if st.gen == gen {
+                        st.recording = false;
+                    }
+                    break;
+                }
+                prev[stop_key as usize] = stop_down;
+
+                if capture_clicks {
+                    for &(vk, btn) in &[(0x01i32, "left"), (0x02, "right"), (0x04, "middle")] {
+                        let down = unsafe { GetAsyncKeyState(vk) } < 0;
+                        if down && !prev[vk as usize] {
+                            let pt = get_cursor_pos();
+                            let delay = last_ev.elapsed().as_millis().max(30) as u64;
+                            last_ev = Instant::now();
+                            let mut st = recorder_state().lock().unwrap();
+                            if st.recording && st.gen == gen && st.events.len() < 200 {
+                                st.events.push(RecordedEvent {
+                                    kind: "click".into(),
+                                    value: btn.into(),
+                                    x: Some(pt.x),
+                                    y: Some(pt.y),
+                                    delay_ms: delay,
+                                });
+                            }
+                        }
+                        prev[vk as usize] = down;
+                    }
+                }
+
+                if capture_keys {
+                    for vk in 0x08..=0x7B {
+                        if vk == stop_key || vk == 0x10 || vk == 0x11 || vk == 0x12 {
+                            continue;
+                        }
+                        let down = unsafe { GetAsyncKeyState(vk) } < 0;
+                        if down && !prev[vk as usize] {
+                            let delay = last_ev.elapsed().as_millis().max(30) as u64;
+                            last_ev = Instant::now();
+                            let mut st = recorder_state().lock().unwrap();
+                            if st.recording && st.gen == gen && st.events.len() < 200 {
+                                st.events.push(RecordedEvent {
+                                    kind: "key".into(),
+                                    value: vk_to_ahk_label(vk),
+                                    x: None,
+                                    y: None,
+                                    delay_ms: delay,
+                                });
+                            }
+                        }
+                        prev[vk as usize] = down;
+                    }
+                }
+            }
+        });
+
+        true
+    }
+
+    pub fn stop_recorder() -> RecorderStatus {
+        let mut st = recorder_state().lock().unwrap();
+        st.recording = false;
+        let elapsed_ms = st.started.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
+        RecorderStatus {
+            recording: false,
+            elapsed_ms,
+            events: st.events.clone(),
+        }
+    }
+
+    pub fn poll_recorder() -> RecorderStatus {
+        let st = recorder_state().lock().unwrap();
+        let elapsed_ms = st.started.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
+        RecorderStatus {
+            recording: st.recording,
+            elapsed_ms,
+            events: st.events.clone(),
+        }
+    }
+
     pub fn start_engine(cfg: EnginePayload) -> bool {
         let gen = WORKER_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         RUNNING.store(false, Ordering::SeqCst);
         COUNT.store(0, Ordering::SeqCst);
         ACTION_REQ.store(0, Ordering::SeqCst);
+        WAITING_FOR_WINDOW.store(false, Ordering::Relaxed);
+        TARGET_CLOSED.store(false, Ordering::SeqCst);
+        ACTIVE_POINT_IDX.store(-1, Ordering::Relaxed);
         thread::sleep(Duration::from_millis(4));
 
         if WORKER_GEN.load(Ordering::SeqCst) != gen {
@@ -489,6 +2111,7 @@ mod native {
             unsafe { timeBeginPeriod(1) };
             let freq = qpc_freq();
             let sz = size_of::<Input>() as i32;
+            let mut rng_state = qpc_now() as u64 ^ 0xA5A5_5A5A_1234_5678;
 
             if cfg.start_delay_ms > 0.0 {
                 let target = qpc_now() + ((cfg.start_delay_ms / 1000.0) * freq) as i64;
@@ -499,10 +2122,17 @@ mod native {
             let is_text = (cfg.flags & FLAG_TEXT_MODE) != 0;
             let press_enter = (cfg.flags & FLAG_PRESS_ENTER) != 0;
             let fixed_cursor = (cfg.flags & FLAG_FIXED_CURSOR) != 0;
+            let seq_cursor = (cfg.flags & FLAG_SEQUENCE_CURSOR) != 0 && !cfg.click_points.is_empty();
             let mod_ctrl = (cfg.flags & FLAG_MOD_CTRL) != 0;
             let mod_shift = (cfg.flags & FLAG_MOD_SHIFT) != 0;
             let mod_alt = (cfg.flags & FLAG_MOD_ALT) != 0;
             let mod_win = (cfg.flags & FLAG_MOD_WIN) != 0;
+            let drift_px = cfg.cursor_drift_px.clamp(0, 50);
+            let lock_needle = cfg.lock_text.trim().to_lowercase();
+            let lock_focus = cfg.lock_enabled && !lock_needle.is_empty();
+            let stop_if_closed = cfg.stop_if_closed && !lock_needle.is_empty();
+            let lock_kind = cfg.lock_kind.clone();
+            let mut last_exist_check = Instant::now() - Duration::from_secs(1);
 
             let mut mods = Vec::with_capacity(4);
             if mod_ctrl {
@@ -519,18 +2149,39 @@ mod native {
             }
 
             let text_utf16: Vec<u16> = cfg.text_payload.encode_utf16().collect();
-            let (down_flag, up_flag, mouse_data) = mouse_flags_for(cfg.mouse_btn);
-            let clicks = cfg.click_count.clamp(1, 3);
+            let (base_down, base_up, base_data) = mouse_flags_for(cfg.mouse_btn);
+            let base_clicks = cfg.click_count.clamp(1, 3);
             let hold_ticks = if cfg.hold_ms > 0.0 {
                 ((cfg.hold_ms / 1000.0) * freq) as i64
             } else {
                 0
             };
-            let interval_ticks = ((cfg.interval_ms.max(0.0) / 1000.0) * freq) as i64;
+            let base_interval_ticks = ((cfg.interval_ms.max(0.0) / 1000.0) * freq) as i64;
+            let mut seq_idx: usize = 0;
 
             let mut next_tick = qpc_now();
             while RUNNING.load(Ordering::Relaxed) && WORKER_GEN.load(Ordering::SeqCst) == gen {
+                if stop_if_closed && last_exist_check.elapsed() >= Duration::from_millis(160) {
+                    last_exist_check = Instant::now();
+                    if find_target_window(&lock_kind, &lock_needle, 0) == 0 {
+                        TARGET_CLOSED.store(true, Ordering::SeqCst);
+                        WAITING_FOR_WINDOW.store(false, Ordering::Relaxed);
+                        RUNNING.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                }
+                if lock_focus && !matches_window_lock(&lock_kind, &lock_needle) {
+                    WAITING_FOR_WINDOW.store(true, Ordering::Relaxed);
+                    thread::sleep(Duration::from_millis(80));
+                    next_tick = qpc_now();
+                    continue;
+                }
+                WAITING_FOR_WINDOW.store(false, Ordering::Relaxed);
+
+                let mut step_interval_ticks = base_interval_ticks;
+
                 if is_key {
+                    ACTIVE_POINT_IDX.store(-1, Ordering::Relaxed);
                     if is_text {
                         send_unicode_utf16(&text_utf16, &RUNNING);
                         if press_enter && RUNNING.load(Ordering::Relaxed) {
@@ -576,11 +2227,15 @@ mod native {
                     }
                     COUNT.fetch_add(1, Ordering::Relaxed);
                 } else {
-                    if fixed_cursor {
+                    let (down_flag, up_flag, mouse_data, clicks) = if seq_cursor {
+                        let pt = &cfg.click_points[seq_idx % cfg.click_points.len()];
+                        ACTIVE_POINT_IDX.store((seq_idx % cfg.click_points.len()) as i32, Ordering::Relaxed);
+                        seq_idx = (seq_idx + 1) % cfg.click_points.len();
+                        let (tx, ty) = apply_drift(pt.x, pt.y, drift_px, &mut rng_state);
                         if cfg.legacy_api {
-                            unsafe { SetCursorPos(cfg.fixed_x, cfg.fixed_y) };
+                            unsafe { SetCursorPos(tx, ty) };
                         } else {
-                            let (nx, ny) = norm_xy(cfg.fixed_x, cfg.fixed_y);
+                            let (nx, ny) = norm_xy(tx, ty);
                             let mv = mouse_input(
                                 nx,
                                 ny,
@@ -589,7 +2244,31 @@ mod native {
                             );
                             unsafe { SendInput(1, &mv, sz) };
                         }
-                    }
+                        if pt.delay_ms > 0 {
+                            step_interval_ticks = ((pt.delay_ms as f64 / 1000.0) * freq) as i64;
+                        }
+                        let (df, uf, md) = mouse_flags_for(pt.mouse_btn);
+                        (df, uf, md, pt.click_count.clamp(1, 3))
+                    } else {
+                        ACTIVE_POINT_IDX.store(-1, Ordering::Relaxed);
+                        if fixed_cursor {
+                            let (tx, ty) = apply_drift(cfg.fixed_x, cfg.fixed_y, drift_px, &mut rng_state);
+                            if cfg.legacy_api {
+                                unsafe { SetCursorPos(tx, ty) };
+                            } else {
+                                let (nx, ny) = norm_xy(tx, ty);
+                                let mv = mouse_input(
+                                    nx,
+                                    ny,
+                                    0,
+                                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                                );
+                                unsafe { SendInput(1, &mv, sz) };
+                            }
+                        }
+                        (base_down, base_up, base_data, base_clicks)
+                    };
+
                     for _ in 0..clicks {
                         if !RUNNING.load(Ordering::Relaxed) {
                             break;
@@ -617,8 +2296,8 @@ mod native {
                     break;
                 }
 
-                if interval_ticks > 0 {
-                    next_tick += interval_ticks;
+                if step_interval_ticks > 0 {
+                    next_tick += step_interval_ticks;
                     let now = qpc_now();
                     if next_tick < now {
                         next_tick = now;
@@ -631,6 +2310,8 @@ mod native {
 
             if WORKER_GEN.load(Ordering::SeqCst) == gen {
                 RUNNING.store(false, Ordering::SeqCst);
+                WAITING_FOR_WINDOW.store(false, Ordering::Relaxed);
+                ACTIVE_POINT_IDX.store(-1, Ordering::Relaxed);
             }
             unsafe { timeEndPeriod(1) };
         });
@@ -641,6 +2322,9 @@ mod native {
     pub fn stop_engine() {
         RUNNING.store(false, Ordering::SeqCst);
         ACTION_REQ.store(0, Ordering::SeqCst);
+        WAITING_FOR_WINDOW.store(false, Ordering::Relaxed);
+        TARGET_CLOSED.store(false, Ordering::SeqCst);
+        ACTIVE_POINT_IDX.store(-1, Ordering::Relaxed);
     }
 
     pub fn poll_engine() -> EngineStatus {
@@ -649,6 +2333,9 @@ mod native {
             running: RUNNING.load(Ordering::Relaxed),
             count: COUNT.load(Ordering::Relaxed),
             action_req: req,
+            waiting_for_window: WAITING_FOR_WINDOW.load(Ordering::Relaxed),
+            target_closed: TARGET_CLOSED.load(Ordering::Relaxed),
+            active_point_idx: ACTIVE_POINT_IDX.load(Ordering::Relaxed),
         }
     }
 
@@ -1993,10 +3680,59 @@ mod native {
 
 #[cfg(not(windows))]
 mod native {
-    use super::{AhkStatus, EnginePayload, EngineStatus};
+    use super::{
+        AhkStatus, CursorPos, EnginePayload, EngineStatus, RecorderStatus, SequenceCapturePayload,
+        SequenceCaptureResult, WindowInfo,
+    };
 
     pub fn spawn_hotkey_watcher() {}
     pub fn sync_hotkeys(_hot_vk: i32, _kill_vk: i32, _hold_mode: bool, _blocked: bool) {}
+    pub fn get_cursor_pos() -> CursorPos {
+        CursorPos { x: 0, y: 0 }
+    }
+    pub fn get_foreground_window() -> WindowInfo {
+        WindowInfo {
+            hwnd: 0,
+            title: String::new(),
+            exe: String::new(),
+        }
+    }
+    pub fn list_open_windows() -> Vec<WindowInfo> {
+        Vec::new()
+    }
+    pub fn list_share_sources(_main_hwnd: isize) -> super::ShareSourcesResult {
+        super::ShareSourcesResult {
+            windows: Vec::new(),
+            screens: Vec::new(),
+        }
+    }
+    pub fn start_recorder(_capture_clicks: bool, _capture_keys: bool, _stop_vk: i32) -> bool {
+        false
+    }
+    pub fn stop_recorder() -> RecorderStatus {
+        RecorderStatus {
+            recording: false,
+            elapsed_ms: 0,
+            events: Vec::new(),
+        }
+    }
+    pub fn poll_recorder() -> RecorderStatus {
+        RecorderStatus {
+            recording: false,
+            elapsed_ms: 0,
+            events: Vec::new(),
+        }
+    }
+    pub fn capture_sequence_spots(
+        _main_hwnd: isize,
+        _payload: SequenceCapturePayload,
+    ) -> SequenceCaptureResult {
+        SequenceCaptureResult {
+            status: "error".into(),
+            points: Vec::new(),
+            target_label: String::new(),
+        }
+    }
     pub fn start_engine(_cfg: EnginePayload) -> bool {
         false
     }
@@ -2006,6 +3742,9 @@ mod native {
             running: false,
             count: 0,
             action_req: 0,
+            waiting_for_window: false,
+            target_closed: false,
+            active_point_idx: -1,
         }
     }
     pub fn launch_ahk(
@@ -2038,6 +3777,7 @@ mod native {
         _height: i32,
         _clip_rect: Option<(i32, i32, i32, i32)>,
         _visible: Option<bool>,
+        _corner_radius: Option<i32>,
     ) {
     }
     pub fn set_ahk_dock_visible(_visible: bool) {}
@@ -2190,6 +3930,62 @@ fn stop_ahk() {
     native::stop_ahk();
 }
 
+#[tauri::command]
+fn get_cursor_pos() -> CursorPos {
+    native::get_cursor_pos()
+}
+
+#[tauri::command]
+fn get_foreground_window() -> WindowInfo {
+    native::get_foreground_window()
+}
+
+#[tauri::command]
+fn list_open_windows() -> Vec<WindowInfo> {
+    native::list_open_windows()
+}
+
+#[tauri::command]
+fn start_recorder(capture_clicks: bool, capture_keys: bool, stop_vk: i32) -> bool {
+    native::start_recorder(capture_clicks, capture_keys, stop_vk)
+}
+
+#[tauri::command]
+fn stop_recorder() -> RecorderStatus {
+    native::stop_recorder()
+}
+
+#[tauri::command]
+fn poll_recorder() -> RecorderStatus {
+    native::poll_recorder()
+}
+
+#[tauri::command]
+async fn list_share_sources(window: WebviewWindow) -> ShareSourcesResult {
+    let main_hwnd = get_hwnd(&window);
+    tauri::async_runtime::spawn_blocking(move || native::list_share_sources(main_hwnd))
+        .await
+        .unwrap_or(ShareSourcesResult {
+            windows: Vec::new(),
+            screens: Vec::new(),
+        })
+}
+
+#[tauri::command]
+async fn capture_sequence_spots(
+    window: WebviewWindow,
+    payload: SequenceCapturePayload,
+) -> SequenceCaptureResult {
+    let main_hwnd = get_hwnd(&window);
+    tauri::async_runtime::spawn_blocking(move || native::capture_sequence_spots(main_hwnd, payload))
+        .await
+        .unwrap_or(SequenceCaptureResult {
+            status: "error".into(),
+            points: Vec::new(),
+            target_label: String::new(),
+        })
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|_app| {
@@ -2226,6 +4022,14 @@ fn main() {
             start_engine,
             stop_engine,
             poll_engine,
+            get_cursor_pos,
+            get_foreground_window,
+            list_open_windows,
+            list_share_sources,
+            start_recorder,
+            stop_recorder,
+            poll_recorder,
+            capture_sequence_spots,
             launch_ahk,
             move_ahk_dock,
             set_ahk_dock_visible,

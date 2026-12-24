@@ -18,6 +18,9 @@ export interface LiveRunnerSnapshot {
   remainingSec: number | null;
   lastAfkNote: string;
   inDesktop: boolean;
+  waitingForWindow: boolean;
+  targetClosed: boolean;
+  activePointIdx: number | null;
 }
 
 export interface LiveRunnerController {
@@ -65,6 +68,10 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
   let out = '';
   let remainingSec: number | null = null;
   let lastAfkNote = '';
+  let waitingForWindow = false;
+  let targetClosed = false;
+  let activePointIdx: number | null = null;
+  let seqIdx = 0;
 
   let snapshot: LiveRunnerSnapshot = {
     active,
@@ -75,6 +82,9 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
     remainingSec,
     lastAfkNote,
     inDesktop,
+    waitingForWindow,
+    targetClosed,
+    activePointIdx,
   };
 
   const listeners = new Set<() => void>();
@@ -116,6 +126,9 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
       remainingSec,
       lastAfkNote,
       inDesktop,
+      waitingForWindow,
+      targetClosed,
+      activePointIdx,
     };
     listeners.forEach((fn) => fn());
   };
@@ -180,6 +193,17 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
           return;
         }
 
+        const nextWait = Boolean(st.waitingForWindow);
+        const nextPt =
+          typeof st.activePointIdx === 'number' && st.activePointIdx >= 0
+            ? st.activePointIdx
+            : null;
+        if (nextWait !== waitingForWindow || nextPt !== activePointIdx) {
+          waitingForWindow = nextWait;
+          activePointIdx = nextPt;
+          scheduleFlush();
+        }
+
         if (st.count !== lastNativeCount) {
           lastNativeCount = st.count;
           count = st.count;
@@ -191,6 +215,9 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
 
         if (active && !st.running && performance.now() - runStartedPerf > 250) {
           active = false;
+          waitingForWindow = false;
+          targetClosed = Boolean(st.targetClosed);
+          activePointIdx = null;
           clearCountdownTimer();
           restartNativePoll();
           emitNow();
@@ -253,6 +280,8 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
     stopDeadlineMs = null;
     nextAfkAtMs = null;
     remainingSec = null;
+    waitingForWindow = false;
+    activePointIdx = null;
     clearTickTimer();
     clearCountdownTimer();
     if (inDesktop && wasActive) {
@@ -276,7 +305,22 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
     }
 
     const baseInterval = totalIntervalMs(cfg);
-    const stepCount = cfg.engineMode === 'clicker' ? cfg.clickType : 1;
+    const pts = cfg.cursorMode === 'sequence' ? cfg.clickPoints || [] : [];
+    let stepDelay = baseInterval;
+    let stepCount = cfg.engineMode === 'clicker' ? cfg.clickType : 1;
+
+    if (cfg.engineMode === 'clicker' && pts.length > 0) {
+      const idx = seqIdx % pts.length;
+      const pt = pts[idx];
+      activePointIdx = idx;
+      stepCount = pt.clickCount || 1;
+      if (typeof pt.delayMs === 'number' && pt.delayMs > 0) {
+        stepDelay = pt.delayMs;
+      }
+      seqIdx = (idx + 1) % pts.length;
+    } else {
+      activePointIdx = null;
+    }
 
     // For ultra-fast browser tests (0-4ms), avoid spinning faster than setTimeout clamp while keeping accurate count
     count += stepCount;
@@ -302,7 +346,7 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
     scheduleFlush();
 
     // Drift-compensated next deadline
-    const targetDelay = computeJitteredDelay(baseInterval, cfg.jitterPct ?? 0);
+    const targetDelay = computeJitteredDelay(stepDelay, cfg.jitterPct ?? 0);
     const candidateDue = nextDuePerf + targetDelay;
     // Clamp catch-up if tab was throttled so it never emits a runaway burst
     nextDuePerf = candidateDue < nowPerf - Math.max(16, targetDelay) ? nowPerf + targetDelay : candidateDue;
@@ -316,6 +360,10 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
     count = 0;
     rate = 0;
     pulseSeq = 0;
+    seqIdx = 0;
+    waitingForWindow = false;
+    targetClosed = false;
+    activePointIdx = null;
     lastNativeCount = 0;
     lastAfkNote = '';
     runStartedPerf = performance.now();
@@ -374,6 +422,7 @@ function createLiveRunnerController(initialConfig: SpammerConfig): LiveRunnerCon
     pulseSeq = 0;
     out = '';
     lastAfkNote = '';
+    targetClosed = false;
     lastNativeCount = 0;
     emitNow();
   };

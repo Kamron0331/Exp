@@ -45,6 +45,7 @@ import {
 import {
   ColorTargetGroup,
   STYLE_COLOR_TARGETS,
+  buildHardStripeGradient,
   hexToRgba,
   resolveThemeTokens,
 } from '../utils/colorMath';
@@ -266,15 +267,26 @@ export const CustomizeStudio = memo(function CustomizeStudio({
     });
   }, [category, presetQuery]);
 
-  const matchIdx = COLOR_PALETTES.findIndex(
-    (p) =>
-      p.accentColor.toLowerCase() === layout.accentColor.toLowerCase() &&
-      p.surfaceColor.toLowerCase() === layout.surfaceColor.toLowerCase()
-  );
+  const matchesPalette = (pal: ColorPalette): boolean => {
+    const sameBase =
+      pal.accentColor.toLowerCase() === layout.accentColor.toLowerCase() &&
+      pal.surfaceColor.toLowerCase() === layout.surfaceColor.toLowerCase();
+    if (!sameBase) return false;
+    const palStripes = pal.customStyle?.accentStripeColors || [];
+    const curStripes = cs.accentStripeColors || [];
+    if (palStripes.length !== curStripes.length) return false;
+    if (palStripes.length > 0) {
+      return palStripes.every((c, i) => c.toLowerCase() === curStripes[i].toLowerCase());
+    }
+    return true;
+  };
+
+  const matchIdx = COLOR_PALETTES.findIndex((p) => matchesPalette(p));
   const activeIdx = matchIdx >= 0 ? matchIdx : 0;
   const activeLook = COLOR_PALETTES[activeIdx];
 
   const applyLook = (pal: ColorPalette) => {
+    const pcs = pal.customStyle;
     onPatch({
       bgMode: 'color',
       bgColor: pal.bgColor,
@@ -291,8 +303,14 @@ export const CustomizeStudio = memo(function CustomizeStudio({
       boxStyle: pal.boxStyle,
       customStyle: {
         ...cs,
-        colors: {},
-        colorAlpha: {},
+        colors: pcs?.colors ? {...pcs.colors} : {},
+        colorAlpha: pcs?.colorAlpha ? {...pcs.colorAlpha} : {},
+        accentStripeColors: pcs?.accentStripeColors ? pcs.accentStripeColors.slice() : undefined,
+        bgGradientMode: pcs?.bgGradientMode ?? DEFAULT_CUSTOM_STYLE.bgGradientMode,
+        bgSecondaryColor: pcs?.bgSecondaryColor ?? DEFAULT_CUSTOM_STYLE.bgSecondaryColor,
+        bgGradientAngle: pcs?.bgGradientAngle ?? DEFAULT_CUSTOM_STYLE.bgGradientAngle,
+        glowStyle: pcs?.glowStyle ?? DEFAULT_CUSTOM_STYLE.glowStyle,
+        glowStrength: pcs?.glowStrength ?? DEFAULT_CUSTOM_STYLE.glowStrength,
         innerRadiusPx:
           pal.boxStyle === 'pill' ? 18 : pal.boxStyle === 'crisp' ? 5 : pal.boxStyle === 'tactile' ? 8 : 12,
         borderWidthPx: pal.boxStyle === 'tactile' ? 2 : 1,
@@ -420,6 +438,7 @@ export const CustomizeStudio = memo(function CustomizeStudio({
         bgGradientMode: DEFAULT_CUSTOM_STYLE.bgGradientMode,
         bgSecondaryColor: DEFAULT_CUSTOM_STYLE.bgSecondaryColor,
         bgGradientAngle: DEFAULT_CUSTOM_STYLE.bgGradientAngle,
+        accentStripeColors: undefined,
         bgPattern: DEFAULT_CUSTOM_STYLE.bgPattern,
         bgPatternOpacity: DEFAULT_CUSTOM_STYLE.bgPatternOpacity,
         bgPatternSize: DEFAULT_CUSTOM_STYLE.bgPatternSize,
@@ -811,10 +830,13 @@ export const CustomizeStudio = memo(function CustomizeStudio({
               ) : (
                 <div className="ex-scroll grid max-h-[380px] grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3">
                   {visibleLooks.map((pal) => {
+                    const hasCustom = Boolean(pal.customStyle?.colors && Object.keys(pal.customStyle.colors).length > 0);
                     const selected =
-                      pal.accentColor.toLowerCase() === layout.accentColor.toLowerCase() &&
-                      pal.surfaceColor.toLowerCase() === layout.surfaceColor.toLowerCase() &&
-                      overrideCount === 0;
+                      matchesPalette(pal) && (hasCustom || overrideCount === 0);
+                    const flagColors = pal.flagColors;
+                    const miniAccent = pal.customStyle?.colors?.accentBtnBg || pal.accentColor;
+                    const miniTabAccent = pal.customStyle?.colors?.activeTabBg || pal.accentColor;
+                    const miniBorder = pal.customStyle?.colors?.blockBorder || pal.borderColor;
                     const miniRadius =
                       pal.boxStyle === 'pill'
                         ? '10px'
@@ -839,15 +861,28 @@ export const CustomizeStudio = memo(function CustomizeStudio({
                             ? 'border-[var(--ex-accent)] ring-2 ring-[var(--ex-focus-ring)]'
                             : 'border-white/[0.12] hover:border-white/[0.3]'
                         }`}
-                        style={{backgroundColor: pal.bgColor}}
+                        style={{
+                          backgroundColor: pal.bgColor,
+                          backgroundImage:
+                            flagColors && flagColors.length >= 2
+                              ? `radial-gradient(circle at 12% 18%, ${miniAccent}26 0%, transparent 58%), radial-gradient(circle at 90% 85%, ${(pal.customStyle?.bgSecondaryColor || miniTabAccent)}30 0%, transparent 60%)`
+                              : undefined,
+                        }}
                       >
+                        {flagColors && flagColors.length >= 2 && (
+                          <span
+                            className="pointer-events-none absolute inset-x-0 top-0 h-[3px]"
+                            style={{backgroundImage: buildHardStripeGradient(flagColors, 90)}}
+                            aria-hidden="true"
+                          />
+                        )}
                         <div
                           className="mb-1.5 flex h-10 flex-col justify-between p-1.5"
                           style={{
                             backgroundColor: pal.surfaceColor,
-                            border: `${pal.boxStyle === 'tactile' ? 2 : 1}px solid ${pal.borderColor}`,
+                            border: `${pal.boxStyle === 'tactile' ? 2 : 1}px solid ${miniBorder}`,
                             borderRadius: miniRadius,
-                            boxShadow: pal.boxStyle === 'tactile' ? `2px 2px 0 ${pal.borderColor}` : 'none',
+                            boxShadow: pal.boxStyle === 'tactile' ? `2px 2px 0 ${miniBorder}` : 'none',
                           }}
                         >
                           <div className="flex items-center justify-between gap-1">
@@ -857,7 +892,7 @@ export const CustomizeStudio = memo(function CustomizeStudio({
                             />
                             <span
                               className="h-1.5 w-2.5"
-                              style={{backgroundColor: pal.accentColor, borderRadius: miniBtnRadius}}
+                              style={{backgroundColor: miniTabAccent, borderRadius: miniBtnRadius}}
                             />
                           </div>
                           <div className="flex items-center gap-1">
@@ -867,7 +902,7 @@ export const CustomizeStudio = memo(function CustomizeStudio({
                             />
                             <span
                               className="h-2.5 w-5"
-                              style={{backgroundColor: pal.accentColor, borderRadius: miniBtnRadius}}
+                              style={{backgroundColor: miniAccent, borderRadius: miniBtnRadius}}
                             />
                           </div>
                         </div>

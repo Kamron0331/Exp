@@ -5,7 +5,7 @@ export type InputMethod = 'sendinput' | 'legacy';
 export type MouseButton = 'left' | 'right' | 'middle' | 'x1' | 'x2';
 export type ClickType = 1 | 2 | 3; // single, double, triple
 export type RepeatMode = 'infinite' | 'count';
-export type CursorMode = 'current' | 'fixed';
+export type CursorMode = 'current' | 'fixed' | 'sequence';
 export type BgMode = 'image' | 'color';
 export type BgFit = 'cover' | 'contain' | 'fill';
 export type BgPosition = 'center' | 'top' | 'bottom' | 'left' | 'right';
@@ -17,12 +17,48 @@ export type DensityMode = 'compact' | 'normal' | 'roomy';
 export type AntiAfkKey = 'space' | 'w-tap' | 'jump-combo';
 export type MacroStepKind = 'click' | 'key' | 'text' | 'wait';
 
+export interface ClickPoint {
+  id: string;
+  x: number;
+  y: number;
+  button: MouseButton;
+  clickCount: ClickType;
+  /** Optional per-point delay override in ms. Unset uses global click interval. */
+  delayMs?: number;
+}
+
+export type WindowMatchKind = 'title' | 'exe';
+
+export interface WindowRule {
+  enabled: boolean;
+  matchKind: WindowMatchKind;
+  matchText: string;
+  /** Pause clicking/key spamming automatically while the target window loses focus. */
+  lockWhileRunning: boolean;
+  /** Halt automation and capture automatically if no matching target window exists (closed/crashed). */
+  stopIfClosed?: boolean;
+  /** Switch to this profile automatically when the target window becomes active (desktop). */
+  autoSwitch: boolean;
+}
+
+export const DEFAULT_WINDOW_RULE: WindowRule = {
+  enabled: false,
+  matchKind: 'title',
+  matchText: '',
+  lockWhileRunning: true,
+  stopIfClosed: true,
+  autoSwitch: false,
+};
+
 export interface MacroStep {
   id: string;
   kind: MacroStepKind;
   value: string;
   detail?: string;
   delayMs: number;
+  /** Optional screen coordinates for recorded or targeted click steps. */
+  x?: number;
+  y?: number;
 }
 export type BoxStyle = 'soft' | 'pill' | 'crisp' | 'tactile' | 'cut' | 'squircle' | 'wire' | 'brutal';
 export type SurfaceShading = 'matte' | 'top-lit' | 'recessed' | 'rim' | 'gloss' | 'duotone';
@@ -170,6 +206,8 @@ export interface CustomStyleConfig {
   stickerSizePx?: number;
   stickerOpacity?: number;
   stickerFlipX?: boolean;
+  /** Optional multi-color accent stripe ribbon rendered along the top edge (e.g. Pride flags). */
+  accentStripeColors?: string[];
 }
 
 export const DEFAULT_CUSTOM_STYLE: CustomStyleConfig = {
@@ -275,6 +313,10 @@ export interface ColorPalette {
   boxStyle: BoxStyle;
   fontId: string;
   scrimOpacity: number;
+  /** Optional ordered stripes of the respective flag for preview swatches and ribbon. */
+  flagColors?: string[];
+  /** Optional CustomStyleConfig overrides applied when selecting this preset. */
+  customStyle?: Partial<CustomStyleConfig>;
 }
 
 export const COLOR_PALETTES: ColorPalette[] = [
@@ -1362,6 +1404,623 @@ export const COLOR_PALETTES: ColorPalette[] = [
     fontId: 'dm',
     scrimOpacity: 0.22,
   },
+  // Pride Flag looks — Dark (multi-color flag emphasis)
+  {
+    id: 'pride-rainbow-flag-dark',
+    label: 'Rainbow Flag Dark',
+    tagline: 'Full 6-stripe Pride glow',
+    category: 'pride',
+    bgColor: '#0e0c16',
+    surfaceColor: '#161224',
+    borderColor: '#5c2d73',
+    textColor: '#faf7ff',
+    accentColor: '#ff5c8a',
+    radiusPx: 14,
+    density: 'normal',
+    boxStyle: 'squircle',
+    fontId: 'bricolage',
+    scrimOpacity: 0.26,
+    flagColors: ['#e40303', '#ff8c00', '#ffed00', '#008026', '#24408e', '#732982'],
+    customStyle: {
+      accentStripeColors: ['#e40303', '#ff8c00', '#ffed00', '#008026', '#24408e', '#732982'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#24408e',
+      bgGradientAngle: 135,
+      glowStyle: 'corners',
+      glowStrength: 0.24,
+      colors: {
+        accentBtnBg: '#ff8c00',
+        accentBtnText: '#120f10',
+        glowColor: '#732982',
+        activeTabBg: '#ffed00',
+        activeTabText: '#120f10',
+        monoText: '#ffed66',
+        blockBorder: '#5c2d73',
+        shellBorder: '#e40303',
+        dividerColor: '#ff8c00',
+        focusRing: '#ffed00',
+      },
+      colorAlpha: {
+        activeTabBg: 0.92,
+        blockBorder: 0.52,
+        shellBorder: 0.58,
+        dividerColor: 0.22,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-progress-flag-dark',
+    label: 'Progress Flag Dark',
+    tagline: 'Chevron & full spectrum',
+    category: 'pride',
+    bgColor: '#0d0d14',
+    surfaceColor: '#151521',
+    borderColor: '#4c3a5e',
+    textColor: '#f8f7fc',
+    accentColor: '#74d7ee',
+    radiusPx: 14,
+    density: 'normal',
+    boxStyle: 'squircle',
+    fontId: 'dm',
+    scrimOpacity: 0.26,
+    flagColors: ['#ffffff', '#ffafc8', '#74d7ee', '#613915', '#e40303', '#ff8c00', '#ffed00', '#008026'],
+    customStyle: {
+      accentStripeColors: ['#ffffff', '#ffafc8', '#74d7ee', '#613915', '#e40303', '#ff8c00', '#ffed00', '#008026'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#e40303',
+      bgGradientAngle: 125,
+      glowStyle: 'corners',
+      glowStrength: 0.22,
+      colors: {
+        accentBtnBg: '#74d7ee',
+        accentBtnText: '#0c1018',
+        glowColor: '#ffafc8',
+        activeTabBg: '#ffafc8',
+        activeTabText: '#140c12',
+        monoText: '#ffafc8',
+        blockBorder: '#6e527c',
+        shellBorder: '#74d7ee',
+        dividerColor: '#ff8c00',
+        focusRing: '#ffed00',
+      },
+      colorAlpha: {
+        activeTabBg: 0.92,
+        blockBorder: 0.48,
+        shellBorder: 0.56,
+        dividerColor: 0.2,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-trans-flag-dark',
+    label: 'Trans Flag Dark',
+    tagline: 'Bright sky, pink & white',
+    category: 'pride',
+    bgColor: '#0c121b',
+    surfaceColor: '#131c29',
+    borderColor: '#48607e',
+    textColor: '#f5faff',
+    accentColor: '#5bcefa',
+    radiusPx: 16,
+    density: 'normal',
+    boxStyle: 'soft',
+    fontId: 'dm',
+    scrimOpacity: 0.24,
+    flagColors: ['#5bcefa', '#f5a9b8', '#ffffff', '#f5a9b8', '#5bcefa'],
+    customStyle: {
+      accentStripeColors: ['#5bcefa', '#f5a9b8', '#ffffff', '#f5a9b8', '#5bcefa'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#f5a9b8',
+      bgGradientAngle: 140,
+      glowStyle: 'corners',
+      glowStrength: 0.24,
+      colors: {
+        accentBtnBg: '#5bcefa',
+        accentBtnText: '#0a121c',
+        glowColor: '#f5a9b8',
+        activeTabBg: '#f5a9b8',
+        activeTabText: '#190e14',
+        monoText: '#f5a9b8',
+        blockBorder: '#5bcefa',
+        shellBorder: '#f5a9b8',
+        dividerColor: '#f5a9b8',
+        focusRing: '#5bcefa',
+      },
+      colorAlpha: {
+        activeTabBg: 0.92,
+        blockBorder: 0.36,
+        shellBorder: 0.55,
+        dividerColor: 0.22,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-bi-flag-dark',
+    label: 'Bi Flag Dark',
+    tagline: 'Magenta, plum & royal',
+    category: 'pride',
+    bgColor: '#110a1a',
+    surfaceColor: '#1b1029',
+    borderColor: '#6b3275',
+    textColor: '#faf2ff',
+    accentColor: '#d60270',
+    radiusPx: 14,
+    density: 'normal',
+    boxStyle: 'squircle',
+    fontId: 'bricolage',
+    scrimOpacity: 0.26,
+    flagColors: ['#d60270', '#9b4f96', '#0038a8'],
+    customStyle: {
+      accentStripeColors: ['#d60270', '#d60270', '#9b4f96', '#0038a8', '#0038a8'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#0038a8',
+      bgGradientAngle: 145,
+      glowStyle: 'corners',
+      glowStrength: 0.28,
+      colors: {
+        accentBtnBg: '#d60270',
+        accentBtnText: '#ffffff',
+        glowColor: '#9b4f96',
+        activeTabBg: '#9b4f96',
+        activeTabText: '#ffffff',
+        monoText: '#ff70b8',
+        blockBorder: '#9b4f96',
+        shellBorder: '#d60270',
+        dividerColor: '#9b4f96',
+        focusRing: '#4d7cff',
+      },
+      colorAlpha: {
+        activeTabBg: 0.9,
+        blockBorder: 0.5,
+        shellBorder: 0.62,
+        dividerColor: 0.26,
+        focusRing: 0.68,
+      },
+    },
+  },
+  {
+    id: 'pride-lesbian-flag-dark',
+    label: 'Lesbian Flag Dark',
+    tagline: 'Flame, peach, white & berry',
+    category: 'pride',
+    bgColor: '#170d12',
+    surfaceColor: '#23131b',
+    borderColor: '#75304c',
+    textColor: '#fff5f8',
+    accentColor: '#ff9a56',
+    radiusPx: 16,
+    density: 'normal',
+    boxStyle: 'soft',
+    fontId: 'dm',
+    scrimOpacity: 0.26,
+    flagColors: ['#d52d00', '#ef7627', '#ff9a56', '#ffffff', '#d162a4', '#a30262'],
+    customStyle: {
+      accentStripeColors: ['#d52d00', '#ef7627', '#ff9a56', '#ffffff', '#d162a4', '#a30262'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#a30262',
+      bgGradientAngle: 135,
+      glowStyle: 'corners',
+      glowStrength: 0.25,
+      colors: {
+        accentBtnBg: '#ff9a56',
+        accentBtnText: '#1a0c08',
+        glowColor: '#d162a4',
+        activeTabBg: '#d162a4',
+        activeTabText: '#ffffff',
+        monoText: '#ffad75',
+        blockBorder: '#d162a4',
+        shellBorder: '#ef7627',
+        dividerColor: '#ff9a56',
+        focusRing: '#ef7627',
+      },
+      colorAlpha: {
+        activeTabBg: 0.9,
+        blockBorder: 0.44,
+        shellBorder: 0.58,
+        dividerColor: 0.22,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-mlm-flag-dark',
+    label: 'Gay Flag Dark',
+    tagline: 'Teal, mint, sky & indigo',
+    category: 'pride',
+    bgColor: '#091416',
+    surfaceColor: '#102024',
+    borderColor: '#2a6b6b',
+    textColor: '#f2fcfb',
+    accentColor: '#26ceaa',
+    radiusPx: 14,
+    density: 'normal',
+    boxStyle: 'squircle',
+    fontId: 'dm',
+    scrimOpacity: 0.25,
+    flagColors: ['#078d70', '#26ceaa', '#98e8c1', '#ffffff', '#7bade2', '#5049cc', '#3d1a78'],
+    customStyle: {
+      accentStripeColors: ['#078d70', '#26ceaa', '#98e8c1', '#ffffff', '#7bade2', '#5049cc', '#3d1a78'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#5049cc',
+      bgGradientAngle: 135,
+      glowStyle: 'corners',
+      glowStrength: 0.25,
+      colors: {
+        accentBtnBg: '#26ceaa',
+        accentBtnText: '#081815',
+        glowColor: '#7bade2',
+        activeTabBg: '#7bade2',
+        activeTabText: '#0b1324',
+        monoText: '#98e8c1',
+        blockBorder: '#5049cc',
+        shellBorder: '#26ceaa',
+        dividerColor: '#7bade2',
+        focusRing: '#98e8c1',
+      },
+      colorAlpha: {
+        activeTabBg: 0.9,
+        blockBorder: 0.48,
+        shellBorder: 0.55,
+        dividerColor: 0.22,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-nb-flag-dark',
+    label: 'NB Flag Dark',
+    tagline: 'Yellow, white & violet',
+    category: 'pride',
+    bgColor: '#110f17',
+    surfaceColor: '#1a1624',
+    borderColor: '#5a3d7a',
+    textColor: '#fbf9ff',
+    accentColor: '#fcf434',
+    radiusPx: 10,
+    density: 'normal',
+    boxStyle: 'cut',
+    fontId: 'spacemono',
+    scrimOpacity: 0.24,
+    flagColors: ['#fcf434', '#ffffff', '#9c59d1', '#2c2c2c'],
+    customStyle: {
+      accentStripeColors: ['#fcf434', '#ffffff', '#9c59d1', '#2c2c2c'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#9c59d1',
+      bgGradientAngle: 140,
+      glowStyle: 'corners',
+      glowStrength: 0.22,
+      colors: {
+        accentBtnBg: '#fcf434',
+        accentBtnText: '#141118',
+        glowColor: '#9c59d1',
+        activeTabBg: '#9c59d1',
+        activeTabText: '#ffffff',
+        monoText: '#fcf434',
+        blockBorder: '#9c59d1',
+        shellBorder: '#fcf434',
+        dividerColor: '#9c59d1',
+        focusRing: '#fcf434',
+      },
+      colorAlpha: {
+        activeTabBg: 0.92,
+        blockBorder: 0.5,
+        shellBorder: 0.58,
+        dividerColor: 0.25,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-pan-flag-dark',
+    label: 'Pan Flag Dark',
+    tagline: 'Hot pink, gold & cyan',
+    category: 'pride',
+    bgColor: '#0e111a',
+    surfaceColor: '#161b29',
+    borderColor: '#2f5878',
+    textColor: '#f7faff',
+    accentColor: '#ff218c',
+    radiusPx: 14,
+    density: 'normal',
+    boxStyle: 'squircle',
+    fontId: 'bricolage',
+    scrimOpacity: 0.25,
+    flagColors: ['#ff218c', '#ffd800', '#21b1ff'],
+    customStyle: {
+      accentStripeColors: ['#ff218c', '#ffd800', '#21b1ff'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#21b1ff',
+      bgGradientAngle: 135,
+      glowStyle: 'corners',
+      glowStrength: 0.24,
+      colors: {
+        accentBtnBg: '#ff218c',
+        accentBtnText: '#ffffff',
+        glowColor: '#ffd800',
+        activeTabBg: '#ffd800',
+        activeTabText: '#141108',
+        monoText: '#ffd800',
+        blockBorder: '#21b1ff',
+        shellBorder: '#ff218c',
+        dividerColor: '#21b1ff',
+        focusRing: '#ffd800',
+      },
+      colorAlpha: {
+        activeTabBg: 0.94,
+        blockBorder: 0.42,
+        shellBorder: 0.58,
+        dividerColor: 0.22,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-ace-flag-dark',
+    label: 'Ace Flag Dark',
+    tagline: 'Obsidian, silver & royal plum',
+    category: 'pride',
+    bgColor: '#0d0c10',
+    surfaceColor: '#17141d',
+    borderColor: '#5c3b66',
+    textColor: '#f7f5fa',
+    accentColor: '#b065c9',
+    radiusPx: 12,
+    density: 'normal',
+    boxStyle: 'crisp',
+    fontId: 'dm',
+    scrimOpacity: 0.22,
+    flagColors: ['#111111', '#a3a3a3', '#ffffff', '#800080'],
+    customStyle: {
+      accentStripeColors: ['#111111', '#a3a3a3', '#ffffff', '#800080'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#800080',
+      bgGradientAngle: 150,
+      glowStyle: 'bottom',
+      glowStrength: 0.26,
+      colors: {
+        accentBtnBg: '#9f4ec4',
+        accentBtnText: '#ffffff',
+        glowColor: '#800080',
+        activeTabBg: '#a3a3a3',
+        activeTabText: '#121015',
+        monoText: '#d9b0eb',
+        blockBorder: '#800080',
+        shellBorder: '#a3a3a3',
+        dividerColor: '#a3a3a3',
+        focusRing: '#c07be0',
+      },
+      colorAlpha: {
+        activeTabBg: 0.9,
+        blockBorder: 0.52,
+        shellBorder: 0.48,
+        dividerColor: 0.2,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-aro-flag-dark',
+    label: 'Aro Flag Dark',
+    tagline: 'Emerald, sage, white & ink',
+    category: 'pride',
+    bgColor: '#0c120e',
+    surfaceColor: '#141e17',
+    borderColor: '#37613c',
+    textColor: '#f4faf5',
+    accentColor: '#3da542',
+    radiusPx: 12,
+    density: 'normal',
+    boxStyle: 'crisp',
+    fontId: 'dm',
+    scrimOpacity: 0.23,
+    flagColors: ['#3da542', '#a7d379', '#ffffff', '#a9a9a9', '#111111'],
+    customStyle: {
+      accentStripeColors: ['#3da542', '#a7d379', '#ffffff', '#a9a9a9', '#111111'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#3da542',
+      bgGradientAngle: 135,
+      glowStyle: 'corners',
+      glowStrength: 0.22,
+      colors: {
+        accentBtnBg: '#a7d379',
+        accentBtnText: '#0c140e',
+        glowColor: '#3da542',
+        activeTabBg: '#3da542',
+        activeTabText: '#ffffff',
+        monoText: '#a7d379',
+        blockBorder: '#3da542',
+        shellBorder: '#a7d379',
+        dividerColor: '#a9a9a9',
+        focusRing: '#a7d379',
+      },
+      colorAlpha: {
+        activeTabBg: 0.9,
+        blockBorder: 0.46,
+        shellBorder: 0.5,
+        dividerColor: 0.2,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-genderfluid-flag-dark',
+    label: 'Genderfluid Dark',
+    tagline: 'Pink, white, orchid & cobalt',
+    category: 'pride',
+    bgColor: '#0f0c18',
+    surfaceColor: '#171226',
+    borderColor: '#58347a',
+    textColor: '#faf5ff',
+    accentColor: '#ff76a4',
+    radiusPx: 16,
+    density: 'normal',
+    boxStyle: 'soft',
+    fontId: 'dm',
+    scrimOpacity: 0.25,
+    flagColors: ['#ff76a4', '#ffffff', '#c011d7', '#1c1c1c', '#2f3cbe'],
+    customStyle: {
+      accentStripeColors: ['#ff76a4', '#ffffff', '#c011d7', '#1c1c1c', '#2f3cbe'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#2f3cbe',
+      bgGradientAngle: 140,
+      glowStyle: 'corners',
+      glowStrength: 0.26,
+      colors: {
+        accentBtnBg: '#ff76a4',
+        accentBtnText: '#190a12',
+        glowColor: '#c011d7',
+        activeTabBg: '#c011d7',
+        activeTabText: '#ffffff',
+        monoText: '#ff9ec0',
+        blockBorder: '#2f3cbe',
+        shellBorder: '#ff76a4',
+        dividerColor: '#c011d7',
+        focusRing: '#7c8aff',
+      },
+      colorAlpha: {
+        activeTabBg: 0.9,
+        blockBorder: 0.55,
+        shellBorder: 0.55,
+        dividerColor: 0.22,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-intersex-flag-dark',
+    label: 'Intersex Flag Dark',
+    tagline: 'Solar gold & deep violet',
+    category: 'pride',
+    bgColor: '#130c18',
+    surfaceColor: '#1e1326',
+    borderColor: '#7902aa',
+    textColor: '#fdfbf2',
+    accentColor: '#ffd800',
+    radiusPx: 16,
+    density: 'normal',
+    boxStyle: 'pill',
+    fontId: 'bricolage',
+    scrimOpacity: 0.25,
+    flagColors: ['#ffd800', '#7902aa', '#ffd800'],
+    customStyle: {
+      accentStripeColors: ['#ffd800', '#7902aa', '#ffd800'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#7902aa',
+      bgGradientAngle: 135,
+      glowStyle: 'halo',
+      glowStrength: 0.25,
+      colors: {
+        accentBtnBg: '#ffd800',
+        accentBtnText: '#1a1004',
+        glowColor: '#7902aa',
+        activeTabBg: '#7902aa',
+        activeTabText: '#ffffff',
+        monoText: '#ffe14d',
+        blockBorder: '#7902aa',
+        shellBorder: '#ffd800',
+        dividerColor: '#ffd800',
+        focusRing: '#ffd800',
+      },
+      colorAlpha: {
+        activeTabBg: 0.92,
+        blockBorder: 0.62,
+        shellBorder: 0.62,
+        dividerColor: 0.24,
+        focusRing: 0.68,
+      },
+    },
+  },
+  {
+    id: 'pride-omni-flag-dark',
+    label: 'Omni Flag Dark',
+    tagline: 'Blush, neon pink & indigo',
+    category: 'pride',
+    bgColor: '#100820',
+    surfaceColor: '#1a0e33',
+    borderColor: '#5c419c',
+    textColor: '#faf5ff',
+    accentColor: '#ff53bf',
+    radiusPx: 14,
+    density: 'normal',
+    boxStyle: 'squircle',
+    fontId: 'chakra',
+    scrimOpacity: 0.26,
+    flagColors: ['#fe9ace', '#ff53bf', '#200044', '#6760fe', '#8ea6ff'],
+    customStyle: {
+      accentStripeColors: ['#fe9ace', '#ff53bf', '#200044', '#6760fe', '#8ea6ff'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#6760fe',
+      bgGradientAngle: 135,
+      glowStyle: 'corners',
+      glowStrength: 0.26,
+      colors: {
+        accentBtnBg: '#ff53bf',
+        accentBtnText: '#1a0614',
+        glowColor: '#8ea6ff',
+        activeTabBg: '#6760fe',
+        activeTabText: '#ffffff',
+        monoText: '#fe9ace',
+        blockBorder: '#6760fe',
+        shellBorder: '#fe9ace',
+        dividerColor: '#8ea6ff',
+        focusRing: '#8ea6ff',
+      },
+      colorAlpha: {
+        activeTabBg: 0.92,
+        blockBorder: 0.5,
+        shellBorder: 0.55,
+        dividerColor: 0.22,
+        focusRing: 0.65,
+      },
+    },
+  },
+  {
+    id: 'pride-demi-flag-dark',
+    label: 'Demi Flag Dark',
+    tagline: 'Charcoal, silver & orchid',
+    category: 'pride',
+    bgColor: '#0e0c11',
+    surfaceColor: '#18141e',
+    borderColor: '#58305a',
+    textColor: '#f6f4f8',
+    accentColor: '#a84ab0',
+    radiusPx: 12,
+    density: 'normal',
+    boxStyle: 'crisp',
+    fontId: 'dm',
+    scrimOpacity: 0.22,
+    flagColors: ['#111111', '#a3a3a3', '#ffffff', '#6e0070'],
+    customStyle: {
+      accentStripeColors: ['#111111', '#a3a3a3', '#ffffff', '#6e0070'],
+      bgGradientMode: 'aurora',
+      bgSecondaryColor: '#6e0070',
+      bgGradientAngle: 145,
+      glowStyle: 'top',
+      glowStrength: 0.24,
+      colors: {
+        accentBtnBg: '#b855bd',
+        accentBtnText: '#ffffff',
+        glowColor: '#6e0070',
+        activeTabBg: '#6e0070',
+        activeTabText: '#ffffff',
+        monoText: '#e3b2e8',
+        blockBorder: '#6e0070',
+        shellBorder: '#a3a3a3',
+        dividerColor: '#a3a3a3',
+        focusRing: '#b855bd',
+      },
+      colorAlpha: {
+        activeTabBg: 0.92,
+        blockBorder: 0.54,
+        shellBorder: 0.48,
+        dividerColor: 0.22,
+        focusRing: 0.65,
+      },
+    },
+  },
   // Pride looks — Light
   {
     id: 'pride-rainbow-light',
@@ -1620,6 +2279,10 @@ export interface SpammerConfig {
   cursorMode: CursorMode;
   fixedX: number;
   fixedY: number;
+  /** Ordered multi-point click coordinates when cursorMode === 'sequence'. */
+  clickPoints?: ClickPoint[];
+  /** Random circular offset radius in pixels applied around fixed or sequence click targets. */
+  cursorDriftPx?: number;
 
   // Key Spammer settings
   keyMode: KeyMode;
@@ -1675,6 +2338,9 @@ export interface SpammerConfig {
   macroSteps?: MacroStep[];
   macroLoops?: number;
 
+  // Target window lock & auto-profile switching
+  windowRule?: WindowRule;
+
   // Full UI customization
   uiLayout: UiLayoutConfig;
 }
@@ -1692,6 +2358,8 @@ export const DEFAULT_CONFIG: SpammerConfig = {
   cursorMode: 'current',
   fixedX: 0,
   fixedY: 0,
+  clickPoints: [],
+  cursorDriftPx: 0,
   keyMode: 'single',
   vkCode: 0x20,
   keyLabel: 'Space',
@@ -1732,6 +2400,7 @@ export const DEFAULT_CONFIG: SpammerConfig = {
   stopAfterMins: 0,
   macroSteps: [],
   macroLoops: 0,
+  windowRule: DEFAULT_WINDOW_RULE,
   uiLayout: DEFAULT_UI_LAYOUT,
 };
 

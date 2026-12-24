@@ -6,11 +6,14 @@ import {
   BorderStyle,
   BrandStyle,
   ClickerSectionId,
+  ClickPoint,
+  ClickType,
   CustomStyleConfig,
   DEFAULT_CONFIG,
   DEFAULT_CUSTOM_STYLE,
   DEFAULT_UI_LAYOUT,
   DEFAULT_WATCHDOG_CONFIG,
+  DEFAULT_WINDOW_RULE,
   DisplayTransform,
   ExtendedFontWeight,
   GlowStyle,
@@ -18,6 +21,7 @@ import {
   MacroStep,
   MacroStepKind,
   MotionSpeed,
+  MouseButton,
   NavStyle,
   PressDepth,
   Profile,
@@ -34,6 +38,8 @@ import {
   TextEffectMode,
   UiLayoutConfig,
   WatchdogConfig,
+  WindowMatchKind,
+  WindowRule,
 } from '../types/spammer';
 import {deleteMediaAsset, sanitizeHttpUrl} from '../utils/mediaStore';
 
@@ -222,6 +228,12 @@ function sanitizeCustomStyle(raw: unknown): CustomStyleConfig {
     stickerSizePx: Math.round(clampOpt(s.stickerSizePx, 112, 48, 240, 0)),
     stickerOpacity: clampOpt(s.stickerOpacity, 0.85, 0.1, 1, 2),
     stickerFlipX: typeof s.stickerFlipX === 'boolean' ? s.stickerFlipX : false,
+    accentStripeColors: Array.isArray(s.accentStripeColors)
+      ? s.accentStripeColors
+          .filter((c): c is string => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c))
+          .slice(0, 8)
+          .map((c) => c.toLowerCase())
+      : undefined,
   };
 }
 
@@ -320,16 +332,65 @@ function sanitizeWatchdog(raw: unknown): WatchdogConfig {
   };
 }
 
+function sanitizeClickPoints(raw: unknown): ClickPoint[] {
+  if (!Array.isArray(raw)) return [];
+  const validBtns: MouseButton[] = ['left', 'right', 'middle', 'x1', 'x2'];
+  const out: ClickPoint[] = [];
+  for (let i = 0; i < raw.length && out.length < 64; i++) {
+    const item = raw[i] as Partial<ClickPoint> | null;
+    if (!item || typeof item !== 'object') continue;
+    const btn: MouseButton = validBtns.includes(item.button as MouseButton)
+      ? (item.button as MouseButton)
+      : 'left';
+    const cc: ClickType = item.clickCount === 2 ? 2 : item.clickCount === 3 ? 3 : 1;
+    const delayMs =
+      typeof item.delayMs === 'number' && Number.isFinite(item.delayMs) && item.delayMs >= 0
+        ? Math.min(600_000, Math.round(item.delayMs))
+        : undefined;
+    out.push({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : `cp-${i}-${Date.now().toString(36)}`,
+      x: typeof item.x === 'number' && Number.isFinite(item.x) ? Math.max(-16000, Math.min(16000, Math.round(item.x))) : 0,
+      y: typeof item.y === 'number' && Number.isFinite(item.y) ? Math.max(-16000, Math.min(16000, Math.round(item.y))) : 0,
+      button: btn,
+      clickCount: cc,
+      delayMs,
+    });
+  }
+  return out;
+}
+
+function sanitizeWindowRule(raw: unknown): WindowRule {
+  const w = (raw && typeof raw === 'object' ? raw : {}) as Partial<WindowRule>;
+  const matchKind: WindowMatchKind = w.matchKind === 'exe' ? 'exe' : 'title';
+  return {
+    enabled: typeof w.enabled === 'boolean' ? w.enabled : DEFAULT_WINDOW_RULE.enabled,
+    matchKind,
+    matchText: typeof w.matchText === 'string' ? w.matchText.trim().slice(0, 120) : '',
+    lockWhileRunning:
+      typeof w.lockWhileRunning === 'boolean' ? w.lockWhileRunning : DEFAULT_WINDOW_RULE.lockWhileRunning,
+    stopIfClosed: typeof w.stopIfClosed === 'boolean' ? w.stopIfClosed : true,
+    autoSwitch: typeof w.autoSwitch === 'boolean' ? w.autoSwitch : DEFAULT_WINDOW_RULE.autoSwitch,
+  };
+}
+
 function sanitizeMacroSteps(raw: unknown): MacroStep[] {
   if (!Array.isArray(raw)) return [];
   const validKinds: MacroStepKind[] = ['click', 'key', 'text', 'wait'];
   const out: MacroStep[] = [];
-  for (let i = 0; i < raw.length && out.length < 64; i++) {
+  for (let i = 0; i < raw.length && out.length < 200; i++) {
     const item = raw[i] as Partial<MacroStep> | null;
     if (!item || typeof item !== 'object') continue;
     const kind: MacroStepKind = validKinds.includes(item.kind as MacroStepKind)
       ? (item.kind as MacroStepKind)
       : 'key';
+    const x =
+      typeof item.x === 'number' && Number.isFinite(item.x)
+        ? Math.max(-16000, Math.min(16000, Math.round(item.x)))
+        : undefined;
+    const y =
+      typeof item.y === 'number' && Number.isFinite(item.y)
+        ? Math.max(-16000, Math.min(16000, Math.round(item.y)))
+        : undefined;
     out.push({
       id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : `ms-${i}-${Date.now().toString(36)}`,
       kind,
@@ -339,6 +400,8 @@ function sanitizeMacroSteps(raw: unknown): MacroStep[] {
         typeof item.delayMs === 'number' && Number.isFinite(item.delayMs)
           ? Math.max(10, Math.min(600_000, Math.round(item.delayMs)))
           : 250,
+      x,
+      y,
     });
   }
   return out;
@@ -391,6 +454,13 @@ function sanitizeConfig(raw: unknown): SpammerConfig {
     stopAfterMins,
     macroSteps: sanitizeMacroSteps(p.macroSteps),
     macroLoops,
+    cursorMode: p.cursorMode === 'fixed' || p.cursorMode === 'sequence' ? p.cursorMode : 'current',
+    clickPoints: sanitizeClickPoints(p.clickPoints),
+    cursorDriftPx:
+      typeof p.cursorDriftPx === 'number' && Number.isFinite(p.cursorDriftPx)
+        ? Math.max(0, Math.min(50, Math.round(p.cursorDriftPx)))
+        : 0,
+    windowRule: sanitizeWindowRule(p.windowRule),
     modifiers: {...DEFAULT_CONFIG.modifiers, ...(p.modifiers || {})},
     watchdog: sanitizeWatchdog(p.watchdog),
     uiLayout: sanitizeLayout(p.uiLayout),
@@ -401,7 +471,9 @@ export function cloneConfig(c: SpammerConfig): SpammerConfig {
   return {
     ...c,
     modifiers: {...c.modifiers},
+    clickPoints: (c.clickPoints || []).map((pt) => ({...pt})),
     macroSteps: (c.macroSteps || []).map((s) => ({...s})),
+    windowRule: {...DEFAULT_WINDOW_RULE, ...(c.windowRule || {})},
     watchdog: {...DEFAULT_WATCHDOG_CONFIG, ...(c.watchdog || {})},
     uiLayout: {
       ...c.uiLayout,
@@ -416,6 +488,9 @@ export function cloneConfig(c: SpammerConfig): SpammerConfig {
         colors: {...c.uiLayout.customStyle.colors},
         colorAlpha: {...c.uiLayout.customStyle.colorAlpha},
         recentColors: c.uiLayout.customStyle.recentColors.slice(),
+        accentStripeColors: c.uiLayout.customStyle.accentStripeColors
+          ? c.uiLayout.customStyle.accentStripeColors.slice()
+          : undefined,
       },
     },
   };

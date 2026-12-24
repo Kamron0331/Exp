@@ -13,18 +13,40 @@ interface LiveTesterPanelProps {
 }
 
 export const LiveTesterPanel = memo(function LiveTesterPanel({config, runner}: LiveTesterPanelProps) {
-  const {active, count, rate, pulseSeq, out, remainingSec, lastAfkNote, inDesktop} =
-    useLiveRunnerSnapshot(runner);
+  const {
+    active,
+    count,
+    rate,
+    pulseSeq,
+    out,
+    remainingSec,
+    lastAfkNote,
+    inDesktop,
+    waitingForWindow,
+    targetClosed,
+    activePointIdx,
+  } = useLiveRunnerSnapshot(runner);
+
+  const seqLen = config.cursorMode === 'sequence' ? (config.clickPoints?.length || 0) : 0;
+  const targetLabel = config.windowRule?.enabled ? config.windowRule.matchText.trim() : '';
 
   const statusText = active
-    ? inDesktop
-      ? config.engineMode === 'clicker'
-        ? `Clicking ${config.mouseButton} ×${config.clickType} (OS)`
-        : 'Spamming keys (OS)'
-      : config.engineMode === 'clicker'
-        ? `Clicking ${config.mouseButton} ×${config.clickType}`
-        : 'Spamming keys'
-    : 'Ready';
+    ? waitingForWindow
+      ? `Paused — waiting for ${targetLabel || 'target window'}`
+      : inDesktop
+        ? config.engineMode === 'clicker'
+          ? seqLen > 0
+            ? `Sequence #${(activePointIdx ?? 0) + 1}/${seqLen} (OS)`
+            : `Clicking ${config.mouseButton} ×${config.clickType} (OS)`
+          : 'Spamming keys (OS)'
+        : config.engineMode === 'clicker'
+          ? seqLen > 0
+            ? `Sequence #${(activePointIdx ?? 0) + 1}/${seqLen}`
+            : `Clicking ${config.mouseButton} ×${config.clickType}`
+          : 'Spamming keys'
+    : targetClosed
+      ? `Stopped — ${targetLabel || 'target window'} closed`
+      : 'Ready';
 
   const jitterPct = config.jitterPct ?? 0;
 
@@ -36,11 +58,17 @@ export const LiveTesterPanel = memo(function LiveTesterPanel({config, runner}: L
           <div className="space-y-0.5">
             <div className="text-[11px]" style={{color: 'var(--ex-muted)'}}>Engine state</div>
             <div
-              key={active ? `on-${pulseSeq}` : 'off'}
+              key={active && !waitingForWindow ? `on-${pulseSeq}` : waitingForWindow ? 'wait' : targetClosed ? 'closed' : 'off'}
               className={`text-[13px] font-semibold ${
-                active ? 'ex-runner-pulse text-emerald-400' : ''
+                active
+                  ? waitingForWindow
+                    ? 'text-amber-300'
+                    : 'ex-runner-pulse text-emerald-400'
+                  : targetClosed
+                    ? 'text-rose-300'
+                    : ''
               }`}
-              style={!active ? {color: 'var(--ex-title-text)'} : undefined}
+              style={!active && !targetClosed ? {color: 'var(--ex-title-text)'} : undefined}
             >
               {statusText}
             </div>

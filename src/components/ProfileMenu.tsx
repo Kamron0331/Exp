@@ -198,6 +198,14 @@ export const ProfileMenu = memo(function ProfileMenu({
                           {isAct && <Check className="h-3 w-3 text-[var(--ex-accent)]" />}
                         </span>
                         <span className="truncate font-medium">{p.name}</span>
+                        {p.config.windowRule?.enabled && p.config.windowRule.matchText.trim() && (
+                          <span
+                            className="ml-auto max-w-[66px] shrink-0 truncate font-mono text-[9.5px] opacity-55"
+                            title={`Bound window: ${p.config.windowRule.matchText}`}
+                          >
+                            {p.config.windowRule.matchText}
+                          </span>
+                        )}
                       </button>
                       <button
                         type="button"

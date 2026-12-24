@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import {memo, useEffect, useMemo, useRef, useState} from 'react';
 import {COLOR_PALETTES, ColorPalette, StyleColorKey} from '../types/spammer';
-import {STYLE_COLOR_TARGETS} from '../utils/colorMath';
+import {buildHardStripeGradient, STYLE_COLOR_TARGETS} from '../utils/colorMath';
 import type {StudioPageId} from './CustomizeStudio';
 
 export interface StudioSearchEntry {
@@ -37,7 +37,7 @@ const SETTING_ENTRIES: StudioSearchEntry[] = [
   {id: 'ui-opacity', page: 'blocks', section: 'transparency', kind: 'setting', label: 'Whole UI opacity', hint: 'Blocks · Fade entire app including text', keywords: 'whole entire ui app fade ghost opacity transparent overlay'},
 
   // Themes
-  {id: 'themes-presets', page: 'themes', section: 'presets', kind: 'setting', label: 'Preset themes', hint: 'Themes · 75 dark, light & Pride looks', keywords: 'theme preset look palette dark light pride cyber nature retro fun minimal clear'},
+  {id: 'themes-presets', page: 'themes', section: 'presets', kind: 'setting', label: 'Preset themes', hint: `Themes · ${COLOR_PALETTES.length} dark, light & Pride looks`, keywords: 'theme preset look palette dark light pride flag rainbow trans bi lesbian gay nb pan ace aro genderfluid intersex omni demi cyber nature retro fun minimal clear'},
   {id: 'themes-backdrop', page: 'themes', section: 'backdrop', kind: 'setting', label: 'Background image or GIF', hint: 'Themes · Upload, direct URL, fit, blur & scrim', keywords: 'background image gif wallpaper photo url upload fit cover contain blur scrim dim compress'},
 
   // Colors
@@ -344,7 +344,10 @@ export const StudioSearchBar = memo(function StudioSearchBar({
                         <span
                           className="h-4 w-4 shrink-0 rounded-full border border-white/25"
                           style={{
-                            background: `linear-gradient(135deg, ${entry.palette.bgColor} 50%, ${entry.palette.accentColor} 50%)`,
+                            background:
+                              entry.palette.flagColors && entry.palette.flagColors.length >= 2
+                                ? buildHardStripeGradient(entry.palette.flagColors, 180)
+                                : `linear-gradient(135deg, ${entry.palette.bgColor} 50%, ${entry.palette.accentColor} 50%)`,
                           }}
                         />
                       ) : (

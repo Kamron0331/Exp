@@ -17,6 +17,7 @@ import {
   persistSavedSnippets,
 } from '../data/ahkSnippets';
 import {MacroStep, MacroStepKind, SpammerConfig} from '../types/spammer';
+import {MacroRecorderBar} from './MacroRecorderBar';
 
 const ROBLOX_EXAMPLE_STEPS: MacroStep[] = [
   {id: 'rx-1', kind: 'click', value: 'left', delayMs: 250},
@@ -49,6 +50,17 @@ export function compileMacroToAhk(steps: MacroStep[], loops: number, config: Spa
         ? `    Send("{Space down}")\n    Sleep(75)\n    Send("{Space up}")\n    Sleep(60)\n    Send("{Right down}")\n    Sleep(110)\n    Send("{Right up}")`
         : `    Send("{Space down}")\n    Sleep(80)\n    Send("{Space up}")`;
 
+  const drift = Math.max(0, Math.min(50, Math.round(config.cursorDriftPx ?? 0)));
+  const wr = config.windowRule;
+  const hasTarget = Boolean(wr?.enabled && wr.matchText.trim());
+  const winCriteria = hasTarget
+    ? `"${escapeAhkStr(wr!.matchKind === 'exe' ? `ahk_exe ${wr!.matchText.trim()}` : wr!.matchText.trim())}"`
+    : '';
+  const winLockOn = Boolean(hasTarget && wr?.lockWhileRunning);
+  const stopIfClosedOn = Boolean(hasTarget && (wr?.stopIfClosed ?? true));
+  const winCond = winLockOn ? `WinActive(${winCriteria})` : '';
+  const winExistCond = stopIfClosedOn ? `WinExist(${winCriteria})` : '';
+
   const stepLines = steps.map((st) => {
     const waitExpr =
       jitter > 0
@@ -58,6 +70,11 @@ export function compileMacroToAhk(steps: MacroStep[], loops: number, config: Spa
     if (st.kind === 'click') {
       const btn =
         st.value === 'right' ? 'Right' : st.value === 'middle' ? 'Middle' : 'Left';
+      if (typeof st.x === 'number' && typeof st.y === 'number') {
+        const cx = drift > 0 ? `${st.x} + Random(-${drift}, ${drift})` : `${st.x}`;
+        const cy = drift > 0 ? `${st.y} + Random(-${drift}, ${drift})` : `${st.y}`;
+        return `        Click(${cx}, ${cy}, "${btn}")\n        ${waitExpr}`;
+      }
       return `        Click("${btn}")\n        ${waitExpr}`;
     }
     if (st.kind === 'text') {
@@ -71,10 +88,11 @@ export function compileMacroToAhk(steps: MacroStep[], loops: number, config: Spa
   return `; Built with ExpieTask Macro Builder
 #Requires AutoHotkey v2.0
 #SingleInstance Force
+CoordMode "Mouse", "Screen"
 
 active := false, doneLoops := 0, maxLoops := ${loops}, deadlineMs := 0
 
-F6:: {
+${winCond ? `#HotIf ${winCond}\n` : ''}F6:: {
     global active, doneLoops, deadlineMs
     active := !active
     if active {
@@ -86,7 +104,7 @@ F6:: {
         ${afkOn ? 'SetTimer(AntiAfk, 0)' : ''}
     }
 }
-
+${winCond ? '#HotIf\n' : ''}
 F12:: {
     global active
     active := false
@@ -100,7 +118,7 @@ RunMacro() {
             active := false
             break
         }
-${stepLines.join('\n') || '        Sleep(250)'}
+${winExistCond ? `        if !${winExistCond} {\n            active := false\n            break\n        }\n` : ''}${winCond ? `        if !${winCond} {\n            Sleep(150)\n            continue\n        }\n` : ''}${stepLines.join('\n') || '        Sleep(250)'}
         doneLoops += 1
         if (maxLoops > 0 && doneLoops >= maxLoops) {
             active := false
@@ -205,15 +223,26 @@ export function MacroBuilder({config, onPatch, onExportToScript}: MacroBuilderPr
     };
     const next = steps.slice();
     next.splice(idx + 1, 0, copy);
-    onPatch({macroSteps: next.slice(0, 64)});
+    onPatch({macroSteps: next.slice(0, 200)});
   };
 
   const removeStep = (id: string) => {
     onPatch({macroSteps: steps.filter((s) => s.id !== id)});
   };
 
+  const handleRecordedSteps = (recorded: MacroStep[], mode: 'replace' | 'append') => {
+    stopPreview();
+    if (mode === 'replace') {
+      onPatch({macroSteps: recorded.slice(0, 200)});
+    } else {
+      onPatch({macroSteps: [...steps, ...recorded].slice(0, 200)});
+    }
+  };
+
   return (
     <div className="space-y-4">
+      <MacroRecorderBar onCommitSteps={handleRecordedSteps} />
+
       {/* Add step bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -221,7 +250,7 @@ export function MacroBuilder({config, onPatch, onExportToScript}: MacroBuilderPr
             <button
               key={kind}
               type="button"
-              onClick={() => onPatch({macroSteps: [...steps, makeStep(kind)].slice(0, 64)})}
+              onClick={() => onPatch({macroSteps: [...steps, makeStep(kind)].slice(0, 200)})}
               className="ex-btn-ghost flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-medium whitespace-nowrap"
             >
               <Plus className="h-3 w-3" style={{color: 'var(--ex-accent)'}} aria-hidden="true" />
@@ -292,16 +321,27 @@ export function MacroBuilder({config, onPatch, onExportToScript}: MacroBuilderPr
                 </select>
 
                 {step.kind === 'click' ? (
-                  <select
-                    value={step.value || 'left'}
-                    onChange={(e) => updateStep(step.id, {value: e.target.value})}
-                    aria-label={`Step ${idx + 1} mouse button`}
-                    className="ex-select h-7 min-w-[90px] flex-1 rounded-md border border-[var(--ex-divider)] bg-transparent px-2 text-[11px] outline-none"
-                  >
-                    <option value="left" className="ex-option-dark">Left button</option>
-                    <option value="right" className="ex-option-dark">Right button</option>
-                    <option value="middle" className="ex-option-dark">Middle button</option>
-                  </select>
+                  <div className="flex min-w-[120px] flex-1 items-center gap-1.5">
+                    <select
+                      value={step.value || 'left'}
+                      onChange={(e) => updateStep(step.id, {value: e.target.value})}
+                      aria-label={`Step ${idx + 1} mouse button`}
+                      className="ex-select h-7 min-w-[78px] flex-1 rounded-md border border-[var(--ex-divider)] bg-transparent px-1.5 text-[11px] outline-none"
+                    >
+                      <option value="left" className="ex-option-dark">Left button</option>
+                      <option value="right" className="ex-option-dark">Right button</option>
+                      <option value="middle" className="ex-option-dark">Middle button</option>
+                    </select>
+                    {typeof step.x === 'number' && typeof step.y === 'number' && (
+                      <span
+                        className="shrink-0 font-mono text-[10px] tabular-nums"
+                        style={{color: 'var(--ex-muted)'}}
+                        title="Recorded screen coordinate"
+                      >
+                        {step.x},{step.y}
+                      </span>
+                    )}
+                  </div>
                 ) : step.kind === 'wait' ? (
                   <span className="flex-1 text-[11px]" style={{color: 'var(--ex-muted)'}}>
                     Hold before next step
